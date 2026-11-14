@@ -179,13 +179,15 @@ input[type="number"], input[type="color"], input[type="text"], select {
 .seg-track {
   position: relative;
   display: flex;
+  /* a row too wide for the dock breaks onto a second line */
+  flex-wrap: wrap;
   border: 1px solid var(--rule);
   border-radius: 5px;
   overflow: hidden;
 }
 .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .seg label {
-  flex: 1;
+  flex: 1 0 auto;
   text-align: center;
   padding: 8px 4px;
   min-height: 44px;
