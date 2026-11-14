@@ -9,6 +9,8 @@ mod schema;
 use askama::Template;
 use cfg::Form;
 use page::{Page, Preview, controls};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const STYLES: &str = include_str!("../assets/styles.css");
@@ -76,8 +78,9 @@ fn render(form: &Form) -> Result<String, String> {
 }
 
 /// The page, from a form that may not exist yet. `error` is "" when there is
-/// nothing to say, which is what hides the banner.
-fn page(form: Option<&Form>, theme: &'static str, error: String) -> Reply {
+/// nothing to say, which is what hides the banner; `saved` is the path a
+/// download was just written to, "" when there was none.
+fn page(form: Option<&Form>, theme: &'static str, error: String, saved: String) -> Reply {
     let owned = Form::new();
     let f = form.unwrap_or(&owned);
     let (svg, error) = match render(f) {
@@ -95,6 +98,7 @@ fn page(form: Option<&Form>, theme: &'static str, error: String) -> Reply {
             .to_string(),
         res_custom: cfg::get(f, "res-custom").unwrap_or("").to_string(),
         error,
+        saved,
         svg,
         style: page::style(),
         moods: page::moods(form),
@@ -132,15 +136,51 @@ fn preview(form: &Form) -> Reply {
     }
 }
 
-/// A native form submit. An attachment response does not navigate, so the page
-/// stays exactly where it was -- what the blob-and-anchor dance achieved, with
-/// no object URL to revoke.
+/// Where a download goes: `$XDG_DOWNLOAD_DIR`, else `$HOME/Downloads`.
+/// ponytail: the env var only, not `~/.config/user-dirs.dirs`; parse that file
+/// if a localised folder (`~/Téléchargements`) ever has to be found unset.
+fn downloads_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    xdg.filter(|d| !d.as_os_str().is_empty())
+        .or_else(|| home.map(|h| h.join("Downloads")))
+}
+
+/// Write `svg` into `dir` as `name`, creating `dir` if need be. A name already
+/// taken becomes `name-2.svg`, `-3`, ...: the name carries no seed, so two
+/// different wallpapers can share one, and an earlier save is never lost.
+fn save(dir: &Path, name: &str, svg: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let stem = name.strip_suffix(".svg").unwrap_or(name);
+    for n in 1.. {
+        let path = match n {
+            1 => dir.join(name),
+            _ => dir.join(format!("{stem}-{n}.svg")),
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => return f.write_all(svg.as_bytes()).map(|()| path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("1.. does not end")
+}
+
+/// A native form submit, saved by the server rather than handed to the
+/// browser. The window is surf, which displays any response WebKit can show
+/// -- an SVG included -- whatever `Content-Disposition` says, and gives every
+/// other download to `st` and curl as a fresh GET: an attachment response put
+/// the render where the dock was and left no way back. The server only
+/// listens on 127.0.0.1, so its downloads folder is the reader's own, and the
+/// answer is the page again, saying where the file went.
 ///
 /// The filename is the renderer's, not a copy of it: `lib.rs` builds the CLI's
 /// output name the same way, from the same Scene (`{prefix}-{slug}-{w}x{h}`),
 /// so a download lands beside CLI output with a matching name and cannot drift
 /// from it.
-fn download(form: &Form, theme: &'static str) -> Reply {
+fn download(form: &Form, theme: &'static str, dir: &Path) -> Reply {
     let json = cfg::build(form).to_string();
     let name = match (resolve(form), bgsvg::load(&json)) {
         (Ok((w, h)), Ok((_, scene))) => {
@@ -148,14 +188,20 @@ fn download(form: &Form, theme: &'static str) -> Reply {
         }
         // whatever failed, the page carries the reason -- this used to throw
         // into the console and look like a dead button
-        _ => return page(Some(form), theme, String::new()),
+        _ => return page(Some(form), theme, String::new(), String::new()),
     };
-    match render(form) {
-        Ok(svg) => Reply::new(200, "image/svg+xml", svg).with(
-            "Content-Disposition",
-            &format!("attachment; filename=\"{name}\""),
+    let svg = match render(form) {
+        Ok(svg) => svg,
+        Err(e) => return page(Some(form), theme, e, String::new()),
+    };
+    match save(dir, &name, &svg) {
+        Ok(path) => page(Some(form), theme, String::new(), path.display().to_string()),
+        Err(e) => page(
+            Some(form),
+            theme,
+            format!("could not save {name} in {}: {e}", dir.display()),
+            String::new(),
         ),
-        Err(e) => page(Some(form), theme, e),
     }
 }
 
@@ -166,7 +212,7 @@ pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Re
     // every window nix run opens would be a 404.
     let path = url.split_once('?').map_or(url, |(p, _)| p);
     match (method, path) {
-        (Method::Get, "/") => page(None, theme_of(cookie), String::new()),
+        (Method::Get, "/") => page(None, theme_of(cookie), String::new(), String::new()),
         (Method::Get, "/styles.css") => {
             Reply::new(200, "text/css; charset=utf-8", STYLES.to_string())
         }
@@ -177,7 +223,12 @@ pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Re
         // it here rather than to a theme button, so the gesture applies the
         // config -- which is all the live preview was doing anyway -- instead
         // of changing a palette nobody asked about.
-        (Method::Post, "/") => page(Some(&cfg::parse(body)), theme_of(cookie), String::new()),
+        (Method::Post, "/") => page(
+            Some(&cfg::parse(body)),
+            theme_of(cookie),
+            String::new(),
+            String::new(),
+        ),
         (Method::Post, "/preview") => preview(&cfg::parse(body)),
         (Method::Post, "/theme") => {
             let form = cfg::parse(body);
@@ -190,14 +241,26 @@ pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Re
                 _ if theme_of(cookie) == "dark" => "light",
                 _ => "dark",
             };
-            page(Some(&form), next, String::new()).with(
+            page(Some(&form), next, String::new(), String::new()).with(
                 "Set-Cookie",
                 // a year, path-wide, not sent cross-site: it is a display
                 // preference on a loopback server, nothing more
                 &format!("theme={next}; Path=/; Max-Age=31536000; SameSite=Lax"),
             )
         }
-        (Method::Post, "/download.svg") => download(&cfg::parse(body), theme_of(cookie)),
+        (Method::Post, "/download.svg") => {
+            let form = cfg::parse(body);
+            let var = |k| std::env::var_os(k).map(PathBuf::from);
+            match downloads_dir(var("XDG_DOWNLOAD_DIR"), var("HOME")) {
+                Some(dir) => download(&form, theme_of(cookie), &dir),
+                None => page(
+                    Some(&form),
+                    theme_of(cookie),
+                    "nowhere to save: neither XDG_DOWNLOAD_DIR nor HOME is set".into(),
+                    String::new(),
+                ),
+            }
+        }
         _ => Reply::new(404, "text/plain; charset=utf-8", "not found".to_string()),
     }
 }
@@ -512,83 +575,119 @@ mod tests {
         assert!(r.body.contains("data-theme=\"light\""));
     }
 
+    /// A fresh, empty directory of this test's own under the system temp dir,
+    /// so no test writes into the reader's real downloads folder.
+    fn scratch(test: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wsui-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// The files a directory holds, by name, sorted.
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
     #[test]
-    fn a_download_is_an_attachment_named_the_way_the_cli_names_one() {
-        let r = post("/download.svg", DEFAULTS);
-        assert_eq!(r.status, 200);
-        assert!(r.body.starts_with("<svg"));
-        assert!(
-            r.headers
-                .iter()
-                .any(|(k, v)| *k == "Cache-Control" && v == "no-store")
-        );
-        assert!(
-            r.headers
-                .iter()
-                .any(|(k, v)| *k == "Content-Type" && v == "image/svg+xml")
-        );
-        let cd = r
-            .headers
-            .iter()
-            .find(|(k, _)| *k == "Content-Disposition")
-            .expect("attached");
+    fn a_download_is_saved_under_the_name_the_cli_gives_it() {
+        let dir = scratch("cli-name");
+        let r = download(&cfg::parse(DEFAULTS), "", &dir);
         // bgsvg's own lib.rs writes {prefix}-{slug}-{w}x{h}.svg
-        assert_eq!(
-            cd.1,
-            "attachment; filename=\"trihex-static-rotate-hexatri-none-none-1920x1080.svg\"",
-        );
-    }
-
-    #[test]
-    fn the_download_name_follows_the_config() {
-        let body = DEFAULTS
-            .replace("icon=hexatri", "icon=ship")
-            .replace("image=NONE", "image=STARFIELD")
-            .replace("res-custom=", "res-custom=800x600");
-        let r = post("/download.svg", &body);
-        let cd = &r
-            .headers
-            .iter()
-            .find(|(k, _)| *k == "Content-Disposition")
-            .unwrap()
-            .1;
-        // background.trihex.motion stays STATIC, and a ship's foreground reads
-        // "static" too -- the slug is fully determined, not a guess
-        assert_eq!(
-            *cd,
-            "attachment; filename=\"trihex-static-static-ship-space-none-800x600.svg\"",
-        );
-    }
-
-    #[test]
-    fn a_download_of_a_rejected_config_comes_back_as_the_page() {
-        let body = DEFAULTS.replace("motion=STATIC", "motion=CLOSEOPEN");
-        let r = post("/download.svg", &body);
+        let name = "trihex-static-rotate-hexatri-none-none-1920x1080.svg";
+        assert_eq!(names(&dir), [name]);
+        let saved = std::fs::read_to_string(dir.join(name)).unwrap();
+        assert!(saved.starts_with("<svg"), "{saved:.40}");
+        // the answer is the page, not the file: surf would display an SVG
+        // response however it was marked, and leave the reader stuck in it
         assert!(
             r.headers
                 .iter()
                 .any(|(k, v)| *k == "Content-Type" && v.starts_with("text/html"))
         );
-        assert!(r.body.contains("CLOSEOPEN"), "the reason is on the page");
         assert!(!r.headers.iter().any(|(k, _)| *k == "Content-Disposition"));
+        let shown = format!("Saved to {}", dir.join(name).display());
+        assert!(r.body.contains(&shown), "the page says where: {}", r.body);
+        assert!(r.body.contains("<svg"), "and the render stays on stage");
+    }
+
+    #[test]
+    fn the_download_name_follows_the_config() {
+        let dir = scratch("follows");
+        let body = DEFAULTS
+            .replace("icon=hexatri", "icon=ship")
+            .replace("image=NONE", "image=STARFIELD")
+            .replace("res-custom=", "res-custom=800x600");
+        download(&cfg::parse(&body), "", &dir);
+        // background.trihex.motion stays STATIC, and a ship's foreground reads
+        // "static" too -- the slug is fully determined, not a guess
+        assert_eq!(
+            names(&dir),
+            ["trihex-static-static-ship-space-none-800x600.svg"]
+        );
     }
 
     #[test]
     fn a_zine_download_is_named_zine() {
-        let r = post(
-            "/download.svg",
-            &DEFAULTS.replace("background=trihex", "background=summit"),
-        );
-        let cd = &r
-            .headers
-            .iter()
-            .find(|(k, _)| *k == "Content-Disposition")
-            .expect("attached")
-            .1;
+        let dir = scratch("zine");
+        let body = DEFAULTS.replace("background=trihex", "background=summit");
+        download(&cfg::parse(&body), "", &dir);
         assert_eq!(
-            *cd,
-            "attachment; filename=\"zine-summit-flurry-rotate-hexatri-none-1920x1080.svg\"",
+            names(&dir),
+            ["zine-summit-flurry-rotate-hexatri-none-1920x1080.svg"]
         );
+    }
+
+    #[test]
+    fn a_download_of_a_rejected_config_saves_nothing_and_says_why() {
+        let dir = scratch("rejected");
+        let body = DEFAULTS.replace("motion=STATIC", "motion=CLOSEOPEN");
+        let r = download(&cfg::parse(&body), "", &dir);
+        assert!(names(&dir).is_empty(), "nothing written");
+        assert!(r.body.contains("CLOSEOPEN"), "the reason is on the page");
+        assert!(!r.body.contains("Saved to"));
+    }
+
+    #[test]
+    fn a_second_save_never_overwrites_the_first() {
+        // the name carries no seed, so two different wallpapers can share it
+        let dir = scratch("twice");
+        let first = save(&dir, "a.svg", "<svg>1</svg>").unwrap();
+        let second = save(&dir, "a.svg", "<svg>2</svg>").unwrap();
+        assert_eq!(first, dir.join("a.svg"));
+        assert_eq!(second, dir.join("a-2.svg"));
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "<svg>1</svg>");
+        assert_eq!(std::fs::read_to_string(second).unwrap(), "<svg>2</svg>");
+    }
+
+    #[test]
+    fn a_failed_save_reaches_the_banner() {
+        // a file where the directory should be
+        let dir = scratch("blocked");
+        std::fs::write(&dir, "").unwrap();
+        let r = download(&cfg::parse(DEFAULTS), "", &dir);
+        assert!(r.body.contains("could not save"), "{}", r.body);
+        assert!(!r.body.contains("id=\"error\" role=\"alert\" hidden"));
+        std::fs::remove_file(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_downloads_folder_is_xdg_s_else_home_downloads() {
+        assert_eq!(
+            downloads_dir(Some("/x/dl".into()), Some("/home/a".into())),
+            Some("/x/dl".into())
+        );
+        assert_eq!(
+            downloads_dir(None, Some("/home/a".into())),
+            Some("/home/a/Downloads".into())
+        );
+        assert_eq!(downloads_dir(None, None), None);
     }
 
     #[test]

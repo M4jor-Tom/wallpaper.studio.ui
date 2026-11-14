@@ -87,6 +87,7 @@
               <input type="text" id="res-custom" name="res-custom" placeholder="WIDTHxHEIGHT" autocomplete="off" value="{{ res_custom }}" />
             </div>
             <button type="submit" id="dl-svg" formaction="/download.svg">Download SVG</button>
+            {% if !saved.is_empty() %}<p id="saved" role="status">Saved to {{ saved }}</p>{% endif %}
           </section>
         </form>
       </main>
