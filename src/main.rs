@@ -135,12 +135,15 @@ fn preview(form: &Form) -> Reply {
 /// no object URL to revoke.
 ///
 /// The filename is the renderer's, not a copy of it: `lib.rs` builds the CLI's
-/// output name the same way, from the same Scene, so a download lands beside
-/// CLI output with a matching name and cannot drift from it.
+/// output name the same way, from the same Scene (`{prefix}-{slug}-{w}x{h}`),
+/// so a download lands beside CLI output with a matching name and cannot drift
+/// from it.
 fn download(form: &Form, theme: &'static str) -> Reply {
     let json = cfg::build(form).to_string();
     let name = match (resolve(form), bgsvg::load(&json)) {
-        (Ok((w, h)), Ok((_, scene))) => format!("trihex-{}-{w}x{h}.svg", scene.slug()),
+        (Ok((w, h)), Ok((_, scene))) => {
+            format!("{}-{}-{w}x{h}.svg", scene.prefix(), scene.slug())
+        }
         // whatever failed, the page carries the reason -- this used to throw
         // into the console and look like a dead button
         _ => return page(Some(form), theme, String::new()),
@@ -523,7 +526,7 @@ mod tests {
             .iter()
             .find(|(k, _)| *k == "Content-Disposition")
             .expect("attached");
-        // bgsvg's own lib.rs writes trihex-{slug}-{w}x{h}.svg
+        // bgsvg's own lib.rs writes {prefix}-{slug}-{w}x{h}.svg
         assert_eq!(
             cd.1,
             "attachment; filename=\"trihex-static-rotate-hexatri-none-none-1920x1080.svg\"",
@@ -562,5 +565,23 @@ mod tests {
         );
         assert!(r.body.contains("CLOSEOPEN"), "the reason is on the page");
         assert!(!r.headers.iter().any(|(k, _)| *k == "Content-Disposition"));
+    }
+
+    #[test]
+    fn a_zine_download_is_named_zine() {
+        let r = post(
+            "/download.svg",
+            &DEFAULTS.replace("background=trihex", "background=summit"),
+        );
+        let cd = &r
+            .headers
+            .iter()
+            .find(|(k, _)| *k == "Content-Disposition")
+            .expect("attached")
+            .1;
+        assert_eq!(
+            *cd,
+            "attachment; filename=\"zine-summit-flurry-rotate-hexatri-none-1920x1080.svg\"",
+        );
     }
 }
