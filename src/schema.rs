@@ -406,24 +406,31 @@ mod tests {
     use super::*;
     use prost::Message;
     use prost_types::{DescriptorProto, FileDescriptorSet};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     type Enums = BTreeMap<String, Vec<String>>;
 
-    /// What the form declares, keyed by proto name.
-    fn declared() -> Enums {
-        let mut out = Enums::new();
-        for f in FIELDS {
-            if let Field::Enum { path, values, .. } = f {
+    /// What the form declares, one `(path, proto name, values)` per enum
+    /// control. Keyed by path, not proto name: several paths share one proto
+    /// enum, and each path's copy of the values has to be checked.
+    fn declared() -> Vec<(&'static str, &'static str, Vec<String>)> {
+        FIELDS
+            .iter()
+            .filter_map(|f| {
+                let Field::Enum { path, values, .. } = f else {
+                    return None;
+                };
                 let name = ENUM_PROTO_NAMES
                     .iter()
                     .find(|(p, _)| p == path)
-                    .map(|(_, n)| (*n).to_string())
-                    .unwrap_or_else(|| format!("UNMAPPED:{path}"));
-                out.insert(name, values.iter().map(|v| (*v).to_string()).collect());
-            }
-        }
-        out
+                    .map_or("UNMAPPED", |(_, n)| *n);
+                Some((
+                    *path,
+                    name,
+                    values.iter().map(|v| (*v).to_string()).collect(),
+                ))
+            })
+            .collect()
     }
 
     fn walk(prefix: &str, m: &DescriptorProto, out: &mut Enums) {
@@ -460,42 +467,135 @@ mod tests {
 
     /// The whole comparison in one place, so the test asserts on exactly what a
     /// developer would be told.
-    fn compare(declared: &Enums, found: &Enums) -> Vec<String> {
+    fn compare(declared: &[(&str, &str, Vec<String>)], found: &Enums) -> Vec<String> {
         // Zero enums parsed is indistinguishable from zero drift, so refuse to
-        // report success on a descriptor we plainly failed to read.
-        if found.len() < declared.len() {
+        // report success on a descriptor we plainly failed to read. Count
+        // distinct proto enums: many paths share one.
+        let distinct: BTreeSet<&str> = declared.iter().map(|(_, n, _)| *n).collect();
+        if found.len() < distinct.len() {
             return vec![format!(
                 "parsed {} enums but the form declares {} -- the descriptor was unreadable, not clean",
                 found.len(),
-                declared.len()
+                distinct.len()
             )];
         }
         let mut problems = Vec::new();
         for (name, values) in found {
-            let Some(want) = declared.get(name) else {
+            let copies: Vec<_> = declared.iter().filter(|(_, n, _)| n == name).collect();
+            if copies.is_empty() {
                 problems.push(format!(
                     "{name}: the schema has this enum; src/schema.rs does not declare it"
                 ));
-                continue;
-            };
-            for v in values {
-                if !want.contains(v) {
-                    problems.push(format!(
-                        "{name}.{v}: in parameters.proto, not offered by the form"
-                    ));
-                }
             }
-            // the reverse direction: a value the form offers that upstream
-            // removed would render a control the renderer rejects
-            for d in want {
-                if !values.contains(d) {
-                    problems.push(format!(
-                        "{name}.{d}: offered by the form, not in parameters.proto"
-                    ));
+            for (path, _, want) in copies {
+                for v in values {
+                    if !want.contains(v) {
+                        problems.push(format!(
+                            "{path} ({name}).{v}: in parameters.proto, not offered by the form"
+                        ));
+                    }
+                }
+                // the reverse direction: a value the form offers that upstream
+                // removed would render a control the renderer rejects
+                for d in want {
+                    if !values.contains(d) {
+                        problems.push(format!(
+                            "{path} ({name}).{d}: offered by the form, not in parameters.proto"
+                        ));
+                    }
                 }
             }
         }
         problems
+    }
+
+    type Paths = (BTreeSet<String>, BTreeSet<String>);
+
+    /// The renderer's own idea of the config: `(leaves, branches)`. A leaf is a
+    /// scalar or enum field; a branch is a real `oneof` member. A proto3
+    /// `optional` field also sets `oneof_index`, but into a one-member synthetic
+    /// oneof, so it is a leaf, not a choice.
+    fn descriptor_paths() -> Paths {
+        let set = FileDescriptorSet::decode(bgsvg::params::DESCRIPTOR)
+            .expect("bgsvg::params::DESCRIPTOR is a FileDescriptorSet");
+        let mut messages = BTreeMap::new();
+        for file in &set.file {
+            collect(
+                &format!(".{}", file.package()),
+                &file.message_type,
+                &mut messages,
+            );
+        }
+        fn collect<'a>(
+            prefix: &str,
+            ms: &'a [DescriptorProto],
+            out: &mut BTreeMap<String, &'a DescriptorProto>,
+        ) {
+            for m in ms {
+                let name = format!("{prefix}.{}", m.name());
+                collect(&name, &m.nested_type, out);
+                out.insert(name, m);
+            }
+        }
+        fn visit(
+            prefix: &str,
+            m: &DescriptorProto,
+            messages: &BTreeMap<String, &DescriptorProto>,
+            out: &mut Paths,
+        ) {
+            for f in &m.field {
+                // `output` is where the render goes, not something the form sets
+                if prefix.is_empty() && f.name() == "output" {
+                    continue;
+                }
+                let path = if prefix.is_empty() {
+                    f.name().to_string()
+                } else {
+                    format!("{prefix}.{}", f.name())
+                };
+                if f.oneof_index.is_some() && !f.proto3_optional() {
+                    out.1.insert(path.clone());
+                }
+                if f.r#type() == prost_types::field_descriptor_proto::Type::Message {
+                    let sub = messages
+                        .get(f.type_name())
+                        .unwrap_or_else(|| panic!("{path}: no message {}", f.type_name()));
+                    visit(&path, sub, messages, out);
+                } else {
+                    out.0.insert(path);
+                }
+            }
+        }
+        let root = messages
+            .get(".svg_builder.Parameters")
+            .expect("the descriptor has .svg_builder.Parameters");
+        let mut out = Paths::default();
+        visit("", root, &messages, &mut out);
+        out
+    }
+
+    /// What the form offers, in the same two sets.
+    fn form_paths() -> Paths {
+        let (mut leaves, mut branches) = Paths::default();
+        for f in FIELDS {
+            match f {
+                Field::Number { path, .. }
+                | Field::Enum { path, .. }
+                | Field::Flag { path, .. }
+                | Field::Color { path, .. } => {
+                    leaves.insert((*path).to_string());
+                }
+                Field::Choice {
+                    path, branches: bs, ..
+                } => {
+                    branches.extend(bs.iter().map(|b| format!("{path}.{b}")));
+                }
+                Field::Toggle { path, .. } => {
+                    branches.insert((*path).to_string());
+                }
+            }
+        }
+        (leaves, branches)
     }
 
     #[test]
@@ -552,10 +652,86 @@ mod tests {
         let mut found = Enums::new();
         found.insert(".a.B".into(), vec!["X".into()]);
         found.insert(".a.C".into(), vec!["Y".into()]);
-        let mut declared = Enums::new();
-        declared.insert(".a.B".into(), vec!["X".into()]);
+        let declared = [("p", ".a.B", vec!["X".into()])];
         let problems = compare(&declared, &found);
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains(".a.C"), "{}", problems[0]);
+    }
+
+    /// Several paths share one proto enum; a wrong copy at a later path must
+    /// not be hidden by a right copy at an earlier one.
+    #[test]
+    fn compare_reports_a_wrong_copy_of_a_shared_enum() {
+        let mut found = Enums::new();
+        found.insert(".a.E".into(), vec!["X".into(), "Y".into()]);
+        let declared = [
+            ("p1", ".a.E", vec!["X".into(), "Y".into()]),
+            ("p2", ".a.E", vec!["X".into()]),
+        ];
+        let problems = compare(&declared, &found);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("p2") && problems[0].contains("Y"),
+            "{}",
+            problems[0]
+        );
+    }
+
+    fn diff(what: &str, a: &BTreeSet<String>, b: &BTreeSet<String>, out: &mut Vec<String>) {
+        for p in a.difference(b) {
+            out.push(format!("{p}: {what}"));
+        }
+    }
+
+    #[test]
+    fn every_renderer_field_has_a_control() {
+        let (rl, rb) = descriptor_paths();
+        let (fl, fb) = form_paths();
+        let mut problems = Vec::new();
+        diff("a renderer field, no control", &rl, &fl, &mut problems);
+        diff("a control, no renderer field", &fl, &rl, &mut problems);
+        diff(
+            "a renderer oneof branch, not offered",
+            &rb,
+            &fb,
+            &mut problems,
+        );
+        diff(
+            "a branch or toggle offered, not in the renderer",
+            &fb,
+            &rb,
+            &mut problems,
+        );
+        assert!(problems.is_empty(), "drift:\n  {}", problems.join("\n  "));
+    }
+
+    #[test]
+    fn the_synthetic_oneof_is_not_a_branch() {
+        let (leaves, branches) = descriptor_paths();
+        assert!(leaves.contains("icon.punk.rider.spin_rpm"));
+        assert!(
+            !branches.iter().any(|b| b.contains("_spin_rpm")),
+            "{branches:?}"
+        );
+    }
+
+    #[test]
+    fn every_catalogue_row_names_a_form_item_and_back() {
+        let (_, branches) = form_paths();
+        let mut problems = Vec::new();
+        for (k, _) in MOODS {
+            let prefix = format!("{k}.");
+            if !branches.contains(*k) && !FIELDS.iter().any(|f| f.path().starts_with(&prefix)) {
+                problems.push(format!(
+                    "{k}: a MOODS key, no form branch or field under it"
+                ));
+            }
+        }
+        for b in &branches {
+            if !MOODS.iter().any(|(k, _)| k == b) {
+                problems.push(format!("{b}: a form branch, no MOODS row"));
+            }
+        }
+        assert!(problems.is_empty(), "drift:\n  {}", problems.join("\n  "));
     }
 }
