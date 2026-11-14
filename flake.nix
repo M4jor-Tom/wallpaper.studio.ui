@@ -60,7 +60,7 @@
           # nothing read from your working tree.
           server = pkgs.rustPlatform.buildRustPackage {
             pname = "wallpaper-studio-ui";
-            version = "0.1.0";
+            version = "0.2.0";
 
             # only what cargo reads. target/ and result are working-tree
             # artefacts; letting them in would put the input hash at the mercy
@@ -82,7 +82,7 @@
               # Refresh this after `cargo update -p bgsvg`; nix build prints
               # the value it wanted.
               outputHashes = {
-                "bgsvg-0.1.0" = "sha256-zCIkT/HglLcCXIbHx2zC7pvgW17ysGrpU+ZcYoAYkDY=";
+                "bgsvg-0.1.0" = "sha256-BSB1EIAeUS/JGuE3NvfbtwSf43C+SNrdKHgz5Adm/TY=";
               };
             };
 
