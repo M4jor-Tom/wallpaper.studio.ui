@@ -70,18 +70,70 @@ impl Field {
     }
 }
 
-/// One condition on a field being shown and sent.
+/// Something the reader can switch on, and that settings can sit under: a
+/// `Choice`'s branch or a `Toggle`. These are also the `MOODS` keys that name
+/// a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Gate {
-    /// `choice` selects `branch`; an unposted choice means `def`.
+pub enum Item {
+    /// `choice` selecting `branch` (`icon.punk`); an unposted choice means
+    /// `def`.
     Branch {
         choice: &'static str,
         branch: &'static str,
         def: &'static str,
     },
-    /// The toggle at this path is checked.
+    /// The toggle at this path (`overlay.matrix`).
     Toggle(&'static str),
-    /// Some selected item carries one of the moods of the `MOODS` block.
+}
+
+impl Item {
+    /// The item's own dotted path, which every setting under it extends.
+    pub fn path(self) -> String {
+        match self {
+            Item::Branch { choice, branch, .. } => format!("{choice}.{branch}"),
+            Item::Toggle(t) => t.to_string(),
+        }
+    }
+}
+
+/// The item a `MOODS` key names, or `None` for a mood block (`zine`): a set
+/// of settings that belongs to a mood as a whole and has no control of its
+/// own.
+pub fn item(key: &str) -> Option<Item> {
+    FIELDS.iter().find_map(|f| match f {
+        Field::Choice {
+            path,
+            branches,
+            def,
+            ..
+        } => {
+            let b = key.strip_prefix(path)?.strip_prefix('.')?;
+            let branch = branches.iter().find(|x| **x == b)?;
+            Some(Item::Branch {
+                choice: path,
+                branch,
+                def,
+            })
+        }
+        Field::Toggle { path, .. } if *path == key => Some(Item::Toggle(path)),
+        _ => None,
+    })
+}
+
+/// The `MOODS` keys that carry any of `moods`.
+pub fn rows_with(moods: &[Mood]) -> impl Iterator<Item = &'static str> + '_ {
+    MOODS
+        .iter()
+        .filter(move |(_, ms)| ms.iter().any(|m| moods.contains(m)))
+        .map(|(k, _)| *k)
+}
+
+/// One condition on a field being shown and sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    /// The field sits under this item, which has to be on.
+    Item(Item),
+    /// Some item that is on carries one of the moods of the `MOODS` block.
     Mood {
         block: &'static str,
         moods: &'static [Mood],
@@ -90,33 +142,32 @@ pub enum Gate {
     Unfollowed(&'static str),
 }
 
-/// The gates a field answers to, in the order branch, toggle, mood, follow.
+/// The gates a field answers to, in the order items, mood, follow.
 pub fn gates(field: &Field) -> Vec<Gate> {
     let path = field.path();
     // the segment after `parent.`, when `path` sits under `parent`
     let under = |parent: &'static str| path.strip_prefix(parent)?.strip_prefix('.');
     let mut out = Vec::new();
     for f in FIELDS {
-        if let Field::Choice { path: c, def, .. } = f
-            && let Some(rest) = under(c)
-        {
-            let branch = rest.split('.').next().unwrap_or(rest);
-            out.push(Gate::Branch {
-                choice: c,
-                branch,
-                def,
-            });
-        }
-    }
-    for f in FIELDS {
-        if let Field::Toggle { path: t, .. } = f
-            && under(t).is_some()
-        {
-            out.push(Gate::Toggle(t));
+        match f {
+            Field::Choice { path: c, def, .. } => {
+                if let Some(rest) = under(c) {
+                    let branch = rest.split_once('.').map_or(rest, |(b, _)| b);
+                    out.push(Gate::Item(Item::Branch {
+                        choice: c,
+                        branch,
+                        def,
+                    }));
+                }
+            }
+            Field::Toggle { path: t, .. } if under(t).is_some() => {
+                out.push(Gate::Item(Item::Toggle(t)));
+            }
+            _ => {}
         }
     }
     for (block, moods) in MOODS {
-        if is_mood_block(block) && under(block).is_some() {
+        if item(block).is_none() && under(block).is_some() {
             out.push(Gate::Mood { block, moods });
         }
     }
@@ -129,20 +180,6 @@ pub fn gates(field: &Field) -> Vec<Gate> {
         out.push(Gate::Unfollowed(path));
     }
     out
-}
-
-/// A `MOODS` key that is neither a `Choice` branch nor a `Toggle`: a block of
-/// settings that belongs to a mood as a whole.
-fn is_mood_block(key: &str) -> bool {
-    !FIELDS.iter().any(|f| match f {
-        Field::Choice { path, branches, .. } => branches.iter().any(|b| {
-            key.strip_prefix(path)
-                .and_then(|r| r.strip_prefix('.'))
-                .is_some_and(|r| r == *b)
-        }),
-        Field::Toggle { path, .. } => *path == key,
-        _ => false,
-    })
 }
 
 pub static FIELDS: &[Field] = &[
@@ -604,17 +641,15 @@ mod tests {
     fn gates_follow_the_path() {
         let g = |p: &str| gates(FIELDS.iter().find(|f| f.path() == p).unwrap());
         assert_eq!(g("seed"), vec![]);
-        assert_eq!(
-            g("icon.punk.rider.gear"),
-            vec![Gate::Branch {
-                choice: "icon",
-                branch: "punk",
-                def: "hexatri"
-            }]
-        );
+        let punk = Item::Branch {
+            choice: "icon",
+            branch: "punk",
+            def: "hexatri",
+        };
+        assert_eq!(g("icon.punk.rider.gear"), vec![Gate::Item(punk)]);
         assert_eq!(
             g("overlay.matrix.angle"),
-            vec![Gate::Toggle("overlay.matrix")]
+            vec![Gate::Item(Item::Toggle("overlay.matrix"))]
         );
         assert_eq!(
             g("zine.spot"),
@@ -626,14 +661,31 @@ mod tests {
         assert_eq!(
             g("icon.park.beanie"),
             vec![
-                Gate::Branch {
+                Gate::Item(Item::Branch {
                     choice: "icon",
                     branch: "park",
                     def: "hexatri"
-                },
+                }),
                 Gate::Unfollowed("icon.park.beanie"),
             ]
         );
+    }
+
+    #[test]
+    fn a_moods_key_names_its_item_or_none_for_a_block() {
+        assert_eq!(
+            item("icon.punk"),
+            Some(Item::Branch {
+                choice: "icon",
+                branch: "punk",
+                def: "hexatri"
+            })
+        );
+        assert_eq!(item("overlay.matrix"), Some(Item::Toggle("overlay.matrix")));
+        assert_eq!(item("zine"), None);
+        // a prefix of a branch is not the branch
+        assert_eq!(item("icon.pun"), None);
+        assert_eq!(item("icon.punk").unwrap().path(), "icon.punk");
     }
 
     #[test]

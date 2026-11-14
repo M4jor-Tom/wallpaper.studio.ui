@@ -2,18 +2,13 @@
 //! prints, so the template branches on a variant and never computes.
 
 use crate::cfg::{Form, follow_key, get, with_alpha};
-use crate::schema::{FIELDS, Field, Gate, gates};
+use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use askama::Template;
 use bgsvg::mood::{MOODS, Mood};
 use std::fmt::Write;
 use std::sync::LazyLock;
 
 /// `f-background-trihex-motion`, `f-icon-ship` -- the ids the CSS uses.
-/// The DOM id of a colour's "follow" checkbox.
-pub(crate) fn follow_id(path: &str) -> String {
-    format!("{}-follow", id(path, None))
-}
-
 pub(crate) fn id(path: &str, value: Option<&str>) -> String {
     let base = format!("f-{}", path.replace('.', "-"));
     match value {
@@ -22,17 +17,13 @@ pub(crate) fn id(path: &str, value: Option<&str>) -> String {
     }
 }
 
-/// The DOM id of a `MOODS` key that is a `Choice` branch or a `Toggle`, and
-/// `None` for a mood block, which has no control of its own.
-pub(crate) fn item_id(key: &str) -> Option<String> {
-    FIELDS.iter().find_map(|f| match f {
-        Field::Choice { path, branches, .. } => branches
-            .iter()
-            .find(|b| key.strip_prefix(path).and_then(|r| r.strip_prefix('.')) == Some(**b))
-            .map(|b| id(path, Some(b))),
-        Field::Toggle { path, .. } if *path == key => Some(id(path, None)),
-        _ => None,
-    })
+/// The DOM id of the control that switches an item on: the branch's radio,
+/// or the toggle's checkbox.
+fn item_id(item: Item) -> String {
+    match item {
+        Item::Branch { choice, branch, .. } => id(choice, Some(branch)),
+        Item::Toggle(t) => id(t, None),
+    }
 }
 
 /// One `display: none` rule per distinct gate, in first-seen order. This is
@@ -48,20 +39,14 @@ fn visibility_css() -> String {
         }
         seen.push(gate);
         let (cond, target) = match gate {
-            Gate::Branch { choice, branch, .. } => (
-                format!(":not(:has(#{}:checked))", id(choice, Some(branch))),
-                format!("[data-field^=\"{choice}.{branch}.\"]"),
-            ),
-            Gate::Toggle(t) => (
-                format!(":not(:has(#{}:checked))", id(t, None)),
-                format!("[data-field^=\"{t}.\"]"),
+            Gate::Item(i) => (
+                format!(":not(:has(#{}:checked))", item_id(i)),
+                format!("[data-field^=\"{}.\"]", i.path()),
             ),
             Gate::Mood { block, moods } => {
-                let ids: Vec<String> = MOODS
-                    .iter()
-                    .filter(|(_, ms)| ms.iter().any(|m| moods.contains(m)))
-                    .filter_map(|(k, _)| item_id(k))
-                    .map(|i| format!("#{i}"))
+                let ids: Vec<String> = rows_with(moods)
+                    .filter_map(item)
+                    .map(|i| format!("#{}", item_id(i)))
                     .collect();
                 (
                     format!(":not(:has(:is({}):checked))", ids.join(", ")),
@@ -69,7 +54,7 @@ fn visibility_css() -> String {
                 )
             }
             Gate::Unfollowed(p) => (
-                format!(":has(#{}:checked)", follow_id(p)),
+                format!(":has(#{}:checked)", id(&follow_key(p), None)),
                 format!("[data-field=\"{p}\"]"),
             ),
         };
@@ -87,28 +72,19 @@ fn visibility_css() -> String {
 fn mood_filter_css() -> String {
     let mut css = String::new();
     for (key, moods) in MOODS {
-        let Some(x) = item_id(key) else { continue };
+        let Some(i) = item(key) else { continue };
+        let x = item_id(i);
         let toggles: Vec<String> = moods
             .iter()
             .map(|m| format!("#mood-{}", m.as_str()))
             .collect();
         let off = format!("#cfg:not(:has(:is({}):checked))", toggles.join(", "));
-        let is_toggle = FIELDS
-            .iter()
-            .any(|f| matches!(f, Field::Toggle { path, .. } if path == key));
-        if is_toggle {
-            writeln!(
-                css,
-                "{off} [data-field=\"{key}\"]:not(:has(#{x}:checked)) {{ display: none }}"
-            )
-            .unwrap();
-        } else {
-            writeln!(
-                css,
-                "{off} :is(#{x}:not(:checked), #{x}:not(:checked) + label) {{ display: none }}"
-            )
-            .unwrap();
-        }
+        // a toggle hides its whole row; a branch hides its radio and label
+        let target = match i {
+            Item::Toggle(_) => format!("[data-field=\"{key}\"]:not(:has(#{x}:checked))"),
+            Item::Branch { .. } => format!(":is(#{x}:not(:checked), #{x}:not(:checked) + label)"),
+        };
+        writeln!(css, "{off} {target} {{ display: none }}").unwrap();
     }
     css
 }
@@ -272,11 +248,15 @@ pub fn controls(form: Option<&Form>) -> Vec<Control> {
                     full,
                     // checked on a first GET, else as posted: unchecked
                     // checkboxes are not sent
-                    follow: follow_label.map(|label| Follow {
-                        id: follow_id(path),
-                        name: follow_key(path),
-                        label,
-                        checked: form.is_none_or(|f| get(f, &follow_key(path)).is_some()),
+                    // its id comes from its form key, as every control's does
+                    follow: follow_label.map(|label| {
+                        let name = follow_key(path);
+                        Follow {
+                            id: id(&name, None),
+                            checked: form.is_none_or(|f| get(f, &name).is_some()),
+                            name,
+                            label,
+                        }
                     }),
                 }
             }

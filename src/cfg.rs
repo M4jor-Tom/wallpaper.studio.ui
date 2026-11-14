@@ -6,8 +6,7 @@
 //! object outlived every edit; a config built fresh per request only ever has
 //! to decline to add.
 
-use crate::schema::{FIELDS, Field, Gate, gates};
-use bgsvg::mood::MOODS;
+use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use serde_json::{Value, json};
 
 pub type Form = Vec<(String, String)>;
@@ -28,40 +27,26 @@ pub fn follow_key(path: &str) -> String {
     format!("{path}.follow")
 }
 
-/// The items the reader has selected, as `MOODS` spells them: each `Choice`'s
-/// branch (`icon.punk`), the posted one else the default, and each posted
-/// `Toggle` (`overlay.matrix`).
-pub fn selected(form: &Form) -> Vec<String> {
-    FIELDS
-        .iter()
-        .filter_map(|f| match f {
-            Field::Choice { path, def, .. } => {
-                Some(format!("{path}.{}", get(form, path).unwrap_or(def)))
-            }
-            Field::Toggle { path, .. } => get(form, path).map(|_| (*path).to_string()),
-            _ => None,
-        })
-        .collect()
+/// Whether the reader has this item on.
+fn is_on(item: Item, form: &Form) -> bool {
+    match item {
+        // an absent choice means the default branch, which is what the radio
+        // renders checked -- answering "is the branch posted" instead would
+        // hide fields under a branch the reader can see selected
+        Item::Branch {
+            choice,
+            branch,
+            def,
+        } => get(form, choice).unwrap_or(def) == branch,
+        Item::Toggle(t) => get(form, t).is_some(),
+    }
 }
 
 /// Whether one gate lets its field through for this form.
 pub fn holds(gate: &Gate, form: &Form) -> bool {
     match gate {
-        // an absent choice means the default branch, which is what the radio
-        // renders checked -- answering "is the branch posted" instead would
-        // hide fields under a branch the reader can see selected
-        Gate::Branch {
-            choice,
-            branch,
-            def,
-        } => get(form, choice).unwrap_or(def) == *branch,
-        Gate::Toggle(t) => get(form, t).is_some(),
-        Gate::Mood { moods, .. } => {
-            let on = selected(form);
-            MOODS
-                .iter()
-                .any(|(k, ms)| on.iter().any(|s| s == k) && ms.iter().any(|m| moods.contains(m)))
-        }
+        Gate::Item(i) => is_on(*i, form),
+        Gate::Mood { moods, .. } => rows_with(moods).filter_map(item).any(|i| is_on(i, form)),
         Gate::Unfollowed(p) => get(form, &follow_key(p)).is_none(),
     }
 }
@@ -269,11 +254,8 @@ mod tests {
             }
             let cfg = build(&with(&pairs));
             for p in &flags {
-                let mut v = &cfg;
-                for k in p.split('.') {
-                    v = &v[k];
-                }
-                assert_eq!(v, &json!(true), "{p}");
+                let pointer = format!("/{}", p.replace('.', "/"));
+                assert_eq!(cfg.pointer(&pointer), Some(&json!(true)), "{p}");
             }
             bgsvg::render_to_string(&cfg.to_string(), 320, 180)
                 .unwrap_or_else(|e| panic!("{head}: {e:?}"));
