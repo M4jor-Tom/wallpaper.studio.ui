@@ -78,9 +78,18 @@ fn render(form: &Form) -> Result<String, String> {
 }
 
 /// The page, from a form that may not exist yet. `error` is "" when there is
-/// nothing to say, which is what hides the banner; `saved` is the path a
-/// download was just written to, "" when there was none.
-fn page(form: Option<&Form>, theme: &'static str, error: String, saved: String) -> Reply {
+/// nothing to say, which is what hides the banner.
+fn page(form: Option<&Form>, theme: &'static str, error: String) -> Reply {
+    Reply::html(
+        view(form, theme, error)
+            .render()
+            .expect("the page template renders"),
+    )
+}
+
+/// `page`'s view model, for the one reply that adds to it: a download says
+/// where it was saved.
+fn view(form: Option<&Form>, theme: &'static str, error: String) -> Page {
     let owned = Form::new();
     let f = form.unwrap_or(&owned);
     let (svg, error) = match render(f) {
@@ -89,7 +98,7 @@ fn page(form: Option<&Form>, theme: &'static str, error: String, saved: String) 
         // document -- with the reason in the banner
         Err(e) => (String::new(), if error.is_empty() { e } else { error }),
     };
-    let html = Page {
+    Page {
         theme,
         controls: controls(form),
         resolutions: &bgsvg::params::RESOLUTIONS,
@@ -98,14 +107,11 @@ fn page(form: Option<&Form>, theme: &'static str, error: String, saved: String) 
             .to_string(),
         res_custom: cfg::get(f, "res-custom").unwrap_or("").to_string(),
         error,
-        saved,
+        saved: String::new(),
         svg,
         style: page::style(),
         moods: page::moods(form),
     }
-    .render()
-    .expect("the page template renders");
-    Reply::html(html)
 }
 
 /// A keystroke. The response is the render for #stage plus the banner out of
@@ -150,22 +156,21 @@ fn downloads_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf>
 fn save(dir: &Path, name: &str, svg: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let stem = name.strip_suffix(".svg").unwrap_or(name);
-    for n in 1.. {
-        let path = match n {
-            1 => dir.join(name),
-            _ => dir.join(format!("{stem}-{n}.svg")),
-        };
+    let (mut path, mut n) = (dir.join(name), 1);
+    loop {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
         {
             Ok(mut f) => return f.write_all(svg.as_bytes()).map(|()| path),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                n += 1;
+                path = dir.join(format!("{stem}-{n}.svg"));
+            }
             Err(e) => return Err(e),
         }
     }
-    unreachable!("1.. does not end")
 }
 
 /// A native form submit, saved by the server rather than handed to the
@@ -180,7 +185,7 @@ fn save(dir: &Path, name: &str, svg: &str) -> std::io::Result<PathBuf> {
 /// output name the same way, from the same Scene (`{prefix}-{slug}-{w}x{h}`),
 /// so a download lands beside CLI output with a matching name and cannot drift
 /// from it.
-fn download(form: &Form, theme: &'static str, dir: &Path) -> Reply {
+fn download(form: &Form, theme: &'static str, dir: Option<PathBuf>) -> Reply {
     let json = cfg::build(form).to_string();
     let name = match (resolve(form), bgsvg::load(&json)) {
         (Ok((w, h)), Ok((_, scene))) => {
@@ -188,20 +193,20 @@ fn download(form: &Form, theme: &'static str, dir: &Path) -> Reply {
         }
         // whatever failed, the page carries the reason -- this used to throw
         // into the console and look like a dead button
-        _ => return page(Some(form), theme, String::new(), String::new()),
+        _ => return page(Some(form), theme, String::new()),
     };
-    let svg = match render(form) {
-        Ok(svg) => svg,
-        Err(e) => return page(Some(form), theme, e, String::new()),
-    };
-    match save(dir, &name, &svg) {
-        Ok(path) => page(Some(form), theme, String::new(), path.display().to_string()),
-        Err(e) => page(
-            Some(form),
-            theme,
-            format!("could not save {name} in {}: {e}", dir.display()),
-            String::new(),
-        ),
+    let saved = render(form).and_then(|svg| {
+        let dir = dir.ok_or("nowhere to save: neither XDG_DOWNLOAD_DIR nor HOME is set")?;
+        save(&dir, &name, &svg)
+            .map_err(|e| format!("could not save {name} in {}: {e}", dir.display()))
+    });
+    match saved {
+        Ok(path) => {
+            let mut v = view(Some(form), theme, String::new());
+            v.saved = path.display().to_string();
+            Reply::html(v.render().expect("the page template renders"))
+        }
+        Err(e) => page(Some(form), theme, e),
     }
 }
 
@@ -212,7 +217,7 @@ pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Re
     // every window nix run opens would be a 404.
     let path = url.split_once('?').map_or(url, |(p, _)| p);
     match (method, path) {
-        (Method::Get, "/") => page(None, theme_of(cookie), String::new(), String::new()),
+        (Method::Get, "/") => page(None, theme_of(cookie), String::new()),
         (Method::Get, "/styles.css") => {
             Reply::new(200, "text/css; charset=utf-8", STYLES.to_string())
         }
@@ -223,12 +228,7 @@ pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Re
         // it here rather than to a theme button, so the gesture applies the
         // config -- which is all the live preview was doing anyway -- instead
         // of changing a palette nobody asked about.
-        (Method::Post, "/") => page(
-            Some(&cfg::parse(body)),
-            theme_of(cookie),
-            String::new(),
-            String::new(),
-        ),
+        (Method::Post, "/") => page(Some(&cfg::parse(body)), theme_of(cookie), String::new()),
         (Method::Post, "/preview") => preview(&cfg::parse(body)),
         (Method::Post, "/theme") => {
             let form = cfg::parse(body);
@@ -241,7 +241,7 @@ pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Re
                 _ if theme_of(cookie) == "dark" => "light",
                 _ => "dark",
             };
-            page(Some(&form), next, String::new(), String::new()).with(
+            page(Some(&form), next, String::new()).with(
                 "Set-Cookie",
                 // a year, path-wide, not sent cross-site: it is a display
                 // preference on a loopback server, nothing more
@@ -249,17 +249,9 @@ pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Re
             )
         }
         (Method::Post, "/download.svg") => {
-            let form = cfg::parse(body);
             let var = |k| std::env::var_os(k).map(PathBuf::from);
-            match downloads_dir(var("XDG_DOWNLOAD_DIR"), var("HOME")) {
-                Some(dir) => download(&form, theme_of(cookie), &dir),
-                None => page(
-                    Some(&form),
-                    theme_of(cookie),
-                    "nowhere to save: neither XDG_DOWNLOAD_DIR nor HOME is set".into(),
-                    String::new(),
-                ),
-            }
+            let dir = downloads_dir(var("XDG_DOWNLOAD_DIR"), var("HOME"));
+            download(&cfg::parse(body), theme_of(cookie), dir)
         }
         _ => Reply::new(404, "text/plain; charset=utf-8", "not found".to_string()),
     }
@@ -598,7 +590,7 @@ mod tests {
     #[test]
     fn a_download_is_saved_under_the_name_the_cli_gives_it() {
         let dir = scratch("cli-name");
-        let r = download(&cfg::parse(DEFAULTS), "", &dir);
+        let r = download(&cfg::parse(DEFAULTS), "", Some(dir.clone()));
         // bgsvg's own lib.rs writes {prefix}-{slug}-{w}x{h}.svg
         let name = "trihex-static-rotate-hexatri-none-none-1920x1080.svg";
         assert_eq!(names(&dir), [name]);
@@ -624,7 +616,7 @@ mod tests {
             .replace("icon=hexatri", "icon=ship")
             .replace("image=NONE", "image=STARFIELD")
             .replace("res-custom=", "res-custom=800x600");
-        download(&cfg::parse(&body), "", &dir);
+        download(&cfg::parse(&body), "", Some(dir.clone()));
         // background.trihex.motion stays STATIC, and a ship's foreground reads
         // "static" too -- the slug is fully determined, not a guess
         assert_eq!(
@@ -637,7 +629,7 @@ mod tests {
     fn a_zine_download_is_named_zine() {
         let dir = scratch("zine");
         let body = DEFAULTS.replace("background=trihex", "background=summit");
-        download(&cfg::parse(&body), "", &dir);
+        download(&cfg::parse(&body), "", Some(dir.clone()));
         assert_eq!(
             names(&dir),
             ["zine-summit-flurry-rotate-hexatri-none-1920x1080.svg"]
@@ -648,7 +640,7 @@ mod tests {
     fn a_download_of_a_rejected_config_saves_nothing_and_says_why() {
         let dir = scratch("rejected");
         let body = DEFAULTS.replace("motion=STATIC", "motion=CLOSEOPEN");
-        let r = download(&cfg::parse(&body), "", &dir);
+        let r = download(&cfg::parse(&body), "", Some(dir.clone()));
         assert!(names(&dir).is_empty(), "nothing written");
         assert!(r.body.contains("CLOSEOPEN"), "the reason is on the page");
         assert!(!r.body.contains("Saved to"));
@@ -671,10 +663,17 @@ mod tests {
         // a file where the directory should be
         let dir = scratch("blocked");
         std::fs::write(&dir, "").unwrap();
-        let r = download(&cfg::parse(DEFAULTS), "", &dir);
+        let r = download(&cfg::parse(DEFAULTS), "", Some(dir.clone()));
         assert!(r.body.contains("could not save"), "{}", r.body);
         assert!(!r.body.contains("id=\"error\" role=\"alert\" hidden"));
         std::fs::remove_file(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_downloads_folder_reaches_the_banner() {
+        let r = download(&cfg::parse(DEFAULTS), "", None);
+        assert!(r.body.contains("nowhere to save"), "{}", r.body);
+        assert!(!r.body.contains("Saved to"));
     }
 
     #[test]
