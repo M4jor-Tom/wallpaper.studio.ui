@@ -8,7 +8,12 @@ use bgsvg::mood::{MOODS, Mood};
 use std::fmt::Write;
 use std::sync::LazyLock;
 
-/// `f-background-motion`, `f-icon-ship` -- the ids the CSS uses.
+/// `f-background-trihex-motion`, `f-icon-ship` -- the ids the CSS uses.
+/// The DOM id of a colour's "follow" checkbox.
+pub(crate) fn follow_id(path: &str) -> String {
+    format!("{}-follow", id(path, None))
+}
+
 pub(crate) fn id(path: &str, value: Option<&str>) -> String {
     let base = format!("f-{}", path.replace('.', "-"));
     match value {
@@ -64,7 +69,7 @@ fn visibility_css() -> String {
                 )
             }
             Gate::Unfollowed(p) => (
-                format!(":has(#{}-follow:checked)", id(p, None)),
+                format!(":has(#{}:checked)", follow_id(p)),
                 format!("[data-field=\"{p}\"]"),
             ),
         };
@@ -268,7 +273,7 @@ pub fn controls(form: Option<&Form>) -> Vec<Control> {
                     // checked on a first GET, else as posted: unchecked
                     // checkboxes are not sent
                     follow: follow_label.map(|label| Follow {
-                        id: format!("{}-follow", id(path, None)),
+                        id: follow_id(path),
                         name: follow_key(path),
                         label,
                         checked: form.is_none_or(|f| get(f, &follow_key(path)).is_some()),
