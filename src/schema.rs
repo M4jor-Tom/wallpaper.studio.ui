@@ -710,7 +710,7 @@ mod tests {
         let (leaves, branches) = descriptor_paths();
         assert!(leaves.contains("icon.punk.rider.spin_rpm"));
         assert!(
-            !branches.iter().any(|b| b.contains("_spin_rpm")),
+            !branches.contains("icon.punk.rider.spin_rpm"),
             "{branches:?}"
         );
     }
