@@ -2,8 +2,11 @@
 //! prints, so the template branches on a variant and never computes.
 
 use crate::cfg::{Form, follow_key, get, with_alpha};
-use crate::schema::{FIELDS, Field};
+use crate::schema::{FIELDS, Field, Gate, gates};
 use askama::Template;
+use bgsvg::mood::MOODS;
+use std::fmt::Write;
+use std::sync::LazyLock;
 
 /// `f-background-motion`, `f-icon-ship` -- the ids the CSS uses.
 pub(crate) fn id(path: &str, value: Option<&str>) -> String {
@@ -12,6 +15,70 @@ pub(crate) fn id(path: &str, value: Option<&str>) -> String {
         Some(v) => format!("{base}-{v}"),
         None => base,
     }
+}
+
+/// The DOM id of a `MOODS` key that is a `Choice` branch or a `Toggle`, and
+/// `None` for a mood block, which has no control of its own.
+pub(crate) fn item_id(key: &str) -> Option<String> {
+    FIELDS.iter().find_map(|f| match f {
+        Field::Choice { path, branches, .. } => branches
+            .iter()
+            .find(|b| key.strip_prefix(path).and_then(|r| r.strip_prefix('.')) == Some(**b))
+            .map(|b| id(path, Some(b))),
+        Field::Toggle { path, .. } if *path == key => Some(id(path, None)),
+        _ => None,
+    })
+}
+
+/// One `display: none` rule per distinct gate, in first-seen order. This is
+/// `cfg::visible` stated as CSS: both read `gates`, so what the reader sees
+/// and what reaches the renderer cannot disagree. The form is never
+/// re-rendered on a keystroke, so only the browser can react to a click.
+fn visibility_css() -> String {
+    let mut seen = Vec::new();
+    let mut css = String::new();
+    for gate in FIELDS.iter().flat_map(gates) {
+        if seen.contains(&gate) {
+            continue;
+        }
+        seen.push(gate);
+        let (cond, target) = match gate {
+            Gate::Branch { choice, branch, .. } => (
+                format!(":not(:has(#{}:checked))", id(choice, Some(branch))),
+                format!("[data-field^=\"{choice}.{branch}.\"]"),
+            ),
+            Gate::Toggle(t) => (
+                format!(":not(:has(#{}:checked))", id(t, None)),
+                format!("[data-field^=\"{t}.\"]"),
+            ),
+            Gate::Mood { block, moods } => {
+                let ids: Vec<String> = MOODS
+                    .iter()
+                    .filter(|(_, ms)| ms.iter().any(|m| moods.contains(m)))
+                    .filter_map(|(k, _)| item_id(k))
+                    .map(|i| format!("#{i}"))
+                    .collect();
+                (
+                    format!(":not(:has(:is({}):checked))", ids.join(", ")),
+                    format!("[data-field^=\"{block}.\"]"),
+                )
+            }
+            Gate::Unfollowed(p) => (
+                format!(":has(#{}-follow:checked)", id(p, None)),
+                format!("[data-field=\"{p}\"]"),
+            ),
+        };
+        writeln!(css, "#controls{cond} {target} {{ display: none }}").unwrap();
+    }
+    css
+}
+
+/// The dock's visibility rules, built once. Printed unescaped in `<head>`:
+/// every name in it is a `FIELDS` or `MOODS` string, checked selector-safe by
+/// a test.
+pub fn style() -> &'static str {
+    static STYLE: LazyLock<String> = LazyLock::new(visibility_css);
+    &STYLE
 }
 
 pub struct Opt {
@@ -175,6 +242,8 @@ pub struct Page {
     /// "" means the banner is hidden
     pub error: String,
     pub svg: String,
+    /// `style()`: CSS generated from the schema's gates
+    pub style: &'static str,
 }
 
 #[derive(Template)]
@@ -269,6 +338,7 @@ mod tests {
             res_custom: String::new(),
             error: String::new(),
             svg: "<svg id=\"x\"/>".into(),
+            style: style(),
         }
         .render()
         .expect("the page template renders");
@@ -322,6 +392,7 @@ mod tests {
             res_custom: String::new(),
             error: String::new(),
             svg: String::new(),
+            style: style(),
         }
         .render()
         .expect("the page template renders");
@@ -346,5 +417,78 @@ mod tests {
             "the message is escaped: {html}"
         );
         assert!(html.contains("<svg/>"), "the render is not: {html}");
+    }
+
+    fn line_ending<'a>(css: &'a str, tail: &str) -> &'a str {
+        css.lines()
+            .find(|l| l.ends_with(tail))
+            .unwrap_or_else(|| panic!("no rule ends in {tail}\n{css}"))
+    }
+
+    #[test]
+    fn the_generated_css_hides_each_branch_s_fields() {
+        for line in [
+            r##"#controls:not(:has(#f-icon-punk:checked)) [data-field^="icon.punk."] { display: none }"##,
+            r##"#controls:not(:has(#f-background-summit:checked)) [data-field^="background.summit."] { display: none }"##,
+            r##"#controls:not(:has(#f-overlay-matrix:checked)) [data-field^="overlay.matrix."] { display: none }"##,
+        ] {
+            assert!(style().lines().any(|l| l == line), "missing {line}");
+        }
+    }
+
+    #[test]
+    fn spot_ink_hides_until_a_zine_item_is_checked() {
+        let rule = line_ending(style(), r#"[data-field^="zine."] { display: none }"#);
+        assert!(rule.contains("#f-background-summit"), "{rule}");
+        assert!(rule.contains("#f-icon-local"), "{rule}");
+        assert!(!rule.contains("#f-icon-ship"), "{rule}");
+        assert!(!rule.contains("#f-background-trihex"), "{rule}");
+    }
+
+    #[test]
+    fn the_beanie_picker_hides_while_it_follows() {
+        let line = r##"#controls:has(#f-icon-park-beanie-follow:checked) [data-field="icon.park.beanie"] { display: none }"##;
+        assert!(style().lines().any(|l| l == line), "{}", style());
+    }
+
+    #[test]
+    fn every_name_in_the_css_is_selector_safe() {
+        let safe = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        };
+        let mut names: Vec<&str> = Vec::new();
+        for f in FIELDS {
+            names.push(f.path());
+            match f {
+                Field::Choice { branches, .. } => names.extend(*branches),
+                Field::Enum { values, .. } => names.extend(*values),
+                _ => {}
+            }
+        }
+        names.extend(MOODS.iter().map(|(k, _)| *k));
+        names.extend(bgsvg::mood::Mood::ALL.iter().map(|m| m.as_str()));
+        for n in names {
+            assert!(safe(n), "{n:?} is not selector-safe");
+        }
+    }
+
+    #[test]
+    fn the_page_carries_the_generated_style_unescaped() {
+        let html = Page {
+            theme: "",
+            controls: controls(None),
+            resolutions: &bgsvg::params::RESOLUTIONS,
+            res: "1080p".into(),
+            res_custom: String::new(),
+            error: String::new(),
+            svg: String::new(),
+            style: style(),
+        }
+        .render()
+        .unwrap();
+        assert!(html.contains(r#"[data-field^="icon.punk."]"#), "{html}");
+        assert!(!html.contains("&#34;"), "{html}");
     }
 }

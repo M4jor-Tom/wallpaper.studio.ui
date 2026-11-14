@@ -266,14 +266,6 @@ input[type="number"], input[type="color"], input[type="text"], select {
   gap: var(--space);
 }
 
-/* syncForm() used to set the hidden attribute; these say the same thing with
-   no script. They mirror visible() in src/cfg.rs -- that decides what reaches
-   the renderer, this decides what the reader sees, and the two must agree.
-   [hidden] resolved to display:none through the UA stylesheet, so this is the
-   same rendered result, and :has() is already load-bearing above. */
-#controls:has(#f-icon-ship:checked) [data-field^="icon.hexatri"] { display: none; }
-#controls:not(:has(#f-overlay-matrix:checked)) [data-field^="overlay.matrix."] { display: none; }
-
 /* Two buttons, one visible. Each is labelled with the theme it is shown
    *under* -- the one in force, which is what the single old button read -- and
    carries the theme a press moves to in its `value`. Label and destination are

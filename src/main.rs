@@ -96,6 +96,7 @@ fn page(form: Option<&Form>, theme: &'static str, error: String) -> Reply {
         res_custom: cfg::get(f, "res-custom").unwrap_or("").to_string(),
         error,
         svg,
+        style: page::style(),
     }
     .render()
     .expect("the page template renders");

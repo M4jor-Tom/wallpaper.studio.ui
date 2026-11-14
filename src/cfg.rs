@@ -71,7 +71,8 @@ pub fn holds(gate: &Gate, form: &Form) -> bool {
 /// colour means nothing while the beanie follows the spot ink.
 ///
 /// This decides what reaches the renderer. What the reader sees is decided
-/// by the stylesheet, which must state the same gates.
+/// by the CSS `page::style()` prints from these same gates, so the two cannot
+/// disagree.
 pub fn visible(field: &Field, form: &Form) -> bool {
     gates(field).iter().all(|g| holds(g, form))
 }
