@@ -251,6 +251,36 @@ mod tests {
     }
 
     #[test]
+    fn every_flag_and_an_own_beanie_render() {
+        for head in ["punk", "park", "local"] {
+            let prefix = format!("icon.{head}.");
+            let flags: Vec<&str> = FIELDS
+                .iter()
+                .filter_map(|f| match f {
+                    Field::Flag { path, .. } if path.starts_with(&prefix) => Some(*path),
+                    _ => None,
+                })
+                .collect();
+            let mut pairs: Vec<(&str, Option<&str>)> = vec![("icon", Some(head))];
+            pairs.extend(flags.iter().map(|p| (*p, Some("on"))));
+            if head == "park" {
+                pairs.push(("icon.park.beanie.follow", None));
+                pairs.push(("icon.park.beanie", Some("#112233")));
+            }
+            let cfg = build(&with(&pairs));
+            for p in &flags {
+                let mut v = &cfg;
+                for k in p.split('.') {
+                    v = &v[k];
+                }
+                assert_eq!(v, &json!(true), "{p}");
+            }
+            bgsvg::render_to_string(&cfg.to_string(), 320, 180)
+                .unwrap_or_else(|e| panic!("{head}: {e:?}"));
+        }
+    }
+
+    #[test]
     fn a_flag_sends_true_and_an_unchecked_one_nothing() {
         let cfg = build(&with(&[
             ("icon", Some("punk")),

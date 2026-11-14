@@ -469,17 +469,19 @@ mod tests {
     /// developer would be told.
     fn compare(declared: &[(&str, &str, Vec<String>)], found: &Enums) -> Vec<String> {
         // Zero enums parsed is indistinguishable from zero drift, so refuse to
-        // report success on a descriptor we plainly failed to read. Count
-        // distinct proto enums: many paths share one.
-        let distinct: BTreeSet<&str> = declared.iter().map(|(_, n, _)| *n).collect();
-        if found.len() < distinct.len() {
-            return vec![format!(
-                "parsed {} enums but the form declares {} -- the descriptor was unreadable, not clean",
-                found.len(),
-                distinct.len()
-            )];
+        // report success on a descriptor we plainly failed to read.
+        if found.is_empty() {
+            return vec!["parsed no enums -- the descriptor was unreadable, not clean".into()];
         }
         let mut problems = Vec::new();
+        // a declared name the schema lacks is never reached by the loop below
+        for (path, name, _) in declared {
+            if !found.contains_key(*name) {
+                problems.push(format!(
+                    "{path} ({name}): src/schema.rs names an enum the schema does not have"
+                ));
+            }
+        }
         for (name, values) in found {
             let copies: Vec<_> = declared.iter().filter(|(_, n, _)| n == name).collect();
             if copies.is_empty() {
@@ -656,6 +658,25 @@ mod tests {
         let problems = compare(&declared, &found);
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains(".a.C"), "{}", problems[0]);
+    }
+
+    /// A declared copy whose proto name the schema does not have (a typo in
+    /// ENUM_PROTO_NAMES, or an unmapped path) must be reported, not skipped.
+    #[test]
+    fn compare_reports_a_declared_enum_the_schema_lacks() {
+        let mut found = Enums::new();
+        found.insert(".a.B".into(), vec!["X".into()]);
+        let declared = [
+            ("p", ".a.B", vec!["X".into()]),
+            ("q", ".a.Typo", vec!["X".into()]),
+        ];
+        let problems = compare(&declared, &found);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("q (.a.Typo)") && problems[0].contains("does not have"),
+            "{}",
+            problems[0]
+        );
     }
 
     /// Several paths share one proto enum; a wrong copy at a later path must
