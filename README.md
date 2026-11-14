@@ -62,7 +62,7 @@ names, so none of them can render through a different module.
 | layer | holds |
 |---|---|
 | **stage** | the rendered SVG, fixed to the window and cropped to it, at the selected output's aspect ratio |
-| **dock** | one hand-written widget per config field -- a stepper for the seed, a segmented control per enum, a picker for colour -- plus the export controls, floating on the render |
+| **dock** | one hand-written widget per config field -- a stepper for the seed, a segmented control per enum, a picker for colour, an on/off toggle per mood -- plus the export controls, floating on the render |
 
 A wallpaper is judged full-bleed, so the render is the page rather than a
 picture on it: giving it a column could only letterbox it, since the window's
@@ -79,7 +79,7 @@ only thing that comes back out is a render.
 ## How it works
 
 One page and one form. Every control's `name` is its dotted path into the
-config -- `seed`, `background.motion`, `overlay.matrix.color` -- so the form is
+config -- `seed`, `background.trihex.motion`, `overlay.matrix.color` -- so the form is
 the config, spelled the only way a browser can spell one. Typing anywhere in
 it posts the whole form to `/preview`; the server rebuilds the JSON from those
 paths, renders it, and htmx swaps the SVG into the stage. A config the renderer
@@ -130,7 +130,12 @@ nix build .#server # the same tests, sandboxed, from Cargo.lock alone
 
 The drift check is one of those tests now -- `src/schema.rs`'s `FIELDS`
 against `bgsvg::params::DESCRIPTOR` -- so a value added upstream fails the
-suite instead of quietly going missing from the form. It used to be
+suite instead of quietly going missing from the form. Two more tests
+in the same file close the other directions: `every_renderer_field_has_a_control`
+checks that every renderer field and every `oneof` branch has a control, and
+`every_catalogue_row_names_a_form_item_and_back` checks that every row of
+`bgsvg::mood::MOODS` names a form item, and that every branch and toggle has a
+row. It used to be
 `bun run drift`, a separate command nobody remembered to run. `nix flake check`
 realises the same package, so it too compiles the server and runs the tests
 rather than only evaluating the flake.
