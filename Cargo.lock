@@ -94,7 +94,7 @@ dependencies = [
 [[package]]
 name = "bgsvg"
 version = "0.1.0"
-source = "git+https://github.com/M4jor-Tom/wallpaper.studio.svg.git#f9ea3ed8ea16b7322568ccdbf51ee555fe85d5c3"
+source = "git+https://github.com/M4jor-Tom/wallpaper.studio.svg.git#46922b0de74431e44161f3d179fbd6731908a2b3"
 dependencies = [
  "askama",
  "pbjson",

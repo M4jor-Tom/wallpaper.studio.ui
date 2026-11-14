@@ -6,7 +6,8 @@
 //! object outlived every edit; a config built fresh per request only ever has
 //! to decline to add.
 
-use crate::schema::{FIELDS, Field};
+use crate::schema::{FIELDS, Field, Gate, gates};
+use bgsvg::mood::MOODS;
 use serde_json::{Value, json};
 
 pub type Form = Vec<(String, String)>;
@@ -21,24 +22,58 @@ pub fn get<'a>(form: &'a Form, key: &str) -> Option<&'a str> {
     form.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
 
-/// A field is offered only when the branch it belongs to is present -- an icon
-/// motion means nothing on a ship, a rain angle means nothing with no rain.
-///
-/// The CSS in `assets/styles.css` mirrors this with two `:has()` rules, and the
-/// two must agree: this decides what reaches the renderer, those decide what
-/// the reader sees. Change one, change the other.
-pub fn visible(field: &Field, form: &Form) -> bool {
-    let path = field.path();
-    if path.starts_with("icon.hexatri") {
-        // an absent `icon` means the default branch, which is what the radio
-        // renders checked -- answering "is icon.hexatri present" instead would
+/// The form key of a following colour's checkbox. It is no `FIELDS` path, so
+/// it can't collide with a control.
+pub fn follow_key(path: &str) -> String {
+    format!("{path}.follow")
+}
+
+/// The items the reader has selected, as `MOODS` spells them: each `Choice`'s
+/// branch (`icon.punk`), the posted one else the default, and each posted
+/// `Toggle` (`overlay.matrix`).
+pub fn selected(form: &Form) -> Vec<String> {
+    FIELDS
+        .iter()
+        .filter_map(|f| match f {
+            Field::Choice { path, def, .. } => {
+                Some(format!("{path}.{}", get(form, path).unwrap_or(def)))
+            }
+            Field::Toggle { path, .. } => get(form, path).map(|_| (*path).to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether one gate lets its field through for this form.
+pub fn holds(gate: &Gate, form: &Form) -> bool {
+    match gate {
+        // an absent choice means the default branch, which is what the radio
+        // renders checked -- answering "is the branch posted" instead would
         // hide fields under a branch the reader can see selected
-        return get(form, "icon").unwrap_or("hexatri") == "hexatri";
+        Gate::Branch {
+            choice,
+            branch,
+            def,
+        } => get(form, choice).unwrap_or(def) == *branch,
+        Gate::Toggle(t) => get(form, t).is_some(),
+        Gate::Mood { moods, .. } => {
+            let on = selected(form);
+            MOODS
+                .iter()
+                .any(|(k, ms)| on.iter().any(|s| s == k) && ms.iter().any(|m| moods.contains(m)))
+        }
+        Gate::Unfollowed(p) => get(form, &follow_key(p)).is_none(),
     }
-    if path.starts_with("overlay.matrix.") {
-        return get(form, "overlay.matrix").is_some();
-    }
-    true
+}
+
+/// A field is offered only when all its gates hold -- an icon motion means
+/// nothing on a ship, a rain angle means nothing with no rain, and a beanie
+/// colour means nothing while the beanie follows the spot ink.
+///
+/// This decides what reaches the renderer. What the reader sees is decided
+/// by the stylesheet, which must state the same gates.
+pub fn visible(field: &Field, form: &Form) -> bool {
+    gates(field).iter().all(|g| holds(g, form))
 }
 
 /// The colour a `#rrggbb` picker value stands for. The picker cannot express
@@ -97,6 +132,11 @@ pub fn build(form: &Form) -> Value {
                 set(&mut cfg, &format!("{path}.{branch}"), json!({}));
             }
             // an unchecked checkbox is not posted at all -- HTML's own semantics
+            Field::Flag { path, .. } => {
+                if get(form, path).is_some() {
+                    set(&mut cfg, path, json!(true));
+                }
+            }
             Field::Toggle { path, .. } => {
                 if get(form, path).is_some() {
                     set(&mut cfg, path, json!({}));
@@ -125,28 +165,65 @@ mod tests {
     }
 
     /// What the browser posts once every control has been rendered and none
-    /// touched. It is not the minimal `{}` the TypeScript built, but the
-    /// renderer produces byte-identical output for both -- every value here is
-    /// a proto3 zero.
+    /// touched. Hidden controls are included, because `display: none` inputs are
+    /// still submitted. It is not the minimal `{}` the TypeScript built, but
+    /// the renderer produces byte-identical output for both -- every value here
+    /// is a proto3 zero or the renderer's own default.
     fn defaults() -> Form {
-        form(&[
+        let mut f = form(&[
             ("seed", "0"),
-            ("background.motion", "STATIC"),
-            ("background.image", "NONE"),
+            ("background", "trihex"),
+            ("background.trihex.motion", "STATIC"),
+            ("background.trihex.image", "NONE"),
+            ("background.summit.snow", "FLURRY"),
+            ("background.treeline.snow", "FLURRY"),
+            ("background.halfpipe.snow", "FLURRY"),
             ("icon", "hexatri"),
             ("icon.hexatri.motion", "ROTATE"),
+            ("icon.punk.eyes", "STILL"),
+            ("icon.park.beanie.follow", "on"),
+            ("icon.park.beanie", "#e63946"),
+            ("zine.spot", "#e63946"),
             ("overlay.matrix.angle", "0"),
             ("overlay.matrix.color", "#395e53"),
             ("res", "1080p"),
             ("res-custom", ""),
-        ])
+        ]);
+        for g in ["punk", "park", "local"] {
+            for (k, v) in [
+                ("gear", "BOARD"),
+                ("spin_rpm", "8"),
+                ("motion", "STILL"),
+                ("bpm", "96"),
+            ] {
+                f.push((format!("icon.{g}.rider.{k}"), v.into()));
+            }
+        }
+        f
+    }
+
+    /// `defaults()` with `pairs` replacing (or adding) those keys; a value of
+    /// `None` removes the key.
+    fn with(pairs: &[(&str, Option<&str>)]) -> Form {
+        let mut f = defaults();
+        for (k, v) in pairs {
+            f.retain(|(key, _)| key != k);
+            if let Some(v) = v {
+                f.push(((*k).to_string(), (*v).to_string()));
+            }
+        }
+        f
+    }
+
+    fn field(path: &str) -> &'static Field {
+        FIELDS.iter().find(|f| f.path() == path).unwrap()
     }
 
     #[test]
     fn parses_a_urlencoded_body() {
-        let f = parse("seed=7&background.motion=SCAN&res-custom=800x600");
+        let f = parse("seed=7&background.trihex.motion=SCAN&res-custom=800x600");
         assert_eq!(get(&f, "seed"), Some("7"));
-        assert_eq!(get(&f, "background.motion"), Some("SCAN"));
+        assert_eq!(get(&f, "background.trihex.motion"), Some("SCAN"));
         assert_eq!(get(&f, "res-custom"), Some("800x600"));
         assert_eq!(get(&f, "nothing"), None);
     }
@@ -157,7 +234,7 @@ mod tests {
             build(&defaults()),
             json!({
                 "seed": 0,
-                "background": { "motion": "STATIC", "image": "NONE" },
+                "background": { "trihex": { "motion": "STATIC", "image": "NONE" } },
                 "icon": { "hexatri": { "motion": "ROTATE" } }
             })
         );
@@ -165,13 +242,63 @@ mod tests {
 
     #[test]
     fn an_empty_number_omits_its_key() {
-        let mut f = defaults();
-        f.retain(|(k, _)| k != "seed");
-        f.push(("seed".into(), "".into()));
+        let f = with(&[("seed", Some(""))]);
         assert!(
             build(&f).get("seed").is_none(),
             "an emptied field means absent, not null"
         );
+    }
+
+    #[test]
+    fn a_flag_sends_true_and_an_unchecked_one_nothing() {
+        let cfg = build(&with(&[
+            ("icon", Some("punk")),
+            ("icon.punk.crest_wave", Some("on")),
+        ]));
+        assert_eq!(cfg["icon"]["punk"]["crest_wave"], json!(true));
+        assert!(cfg["icon"]["punk"].get("chatter").is_none());
+    }
+
+    #[test]
+    fn a_head_brings_its_rider_and_nothing_from_the_others() {
+        let cfg = build(&with(&[
+            ("icon", Some("park")),
+            ("icon.punk.rider.bpm", Some("120")),
+        ]));
+        assert_eq!(
+            cfg["icon"],
+            json!({ "park": { "rider": { "gear": "BOARD", "spin_rpm": 8, "motion": "STILL", "bpm": 96 } } })
+        );
+    }
+
+    #[test]
+    fn the_beanie_follows_the_spot_until_unchecked() {
+        let cfg = build(&with(&[("icon", Some("park"))]));
+        assert!(cfg["icon"]["park"].get("beanie").is_none());
+        let cfg = build(&with(&[
+            ("icon", Some("park")),
+            ("icon.park.beanie.follow", None),
+            ("icon.park.beanie", Some("#112233")),
+        ]));
+        assert_eq!(cfg["icon"]["park"]["beanie"], json!("#112233"));
+    }
+
+    #[test]
+    fn spot_ink_is_sent_only_with_a_zine_item() {
+        assert!(build(&defaults()).get("zine").is_none());
+        let cfg = build(&with(&[("background", Some("summit"))]));
+        assert_eq!(cfg["zine"], json!({ "spot": "#e63946" }));
+        let cfg = build(&with(&[("icon", Some("punk"))]));
+        assert_eq!(cfg["zine"]["spot"], json!("#e63946"));
+    }
+
+    #[test]
+    fn an_emptied_rider_number_is_omitted() {
+        let cfg = build(&with(&[
+            ("icon", Some("punk")),
+            ("icon.punk.rider.bpm", Some("")),
+        ]));
+        assert!(cfg["icon"]["punk"]["rider"].get("bpm").is_none());
     }
 
     #[test]
@@ -182,8 +309,7 @@ mod tests {
 
     #[test]
     fn a_checked_toggle_brings_its_branch_and_its_fields() {
-        let mut f = defaults();
-        f.push(("overlay.matrix".into(), "on".into()));
+        let f = with(&[("overlay.matrix", Some("on"))]);
         assert_eq!(
             build(&f)["overlay"]["matrix"],
             json!({ "angle": 0, "color": "#395e53b3" })
@@ -192,31 +318,25 @@ mod tests {
 
     #[test]
     fn the_colour_picker_keeps_the_schema_alpha() {
-        let mut f = defaults();
-        f.push(("overlay.matrix".into(), "on".into()));
-        f.retain(|(k, _)| k != "overlay.matrix.color");
-        f.push(("overlay.matrix.color".into(), "#ff0000".into()));
+        let f = with(&[
+            ("overlay.matrix", Some("on")),
+            ("overlay.matrix.color", Some("#ff0000")),
+        ]);
         assert_eq!(build(&f)["overlay"]["matrix"]["color"], json!("#ff0000b3"));
     }
 
     #[test]
     fn choosing_ship_replaces_the_hexatri_branch_and_drops_its_fields() {
-        let mut f = defaults();
-        f.retain(|(k, _)| k != "icon");
-        f.push(("icon".into(), "ship".into()));
-        let cfg = build(&f);
+        let cfg = build(&with(&[("icon", Some("ship"))]));
         assert_eq!(cfg["icon"], json!({ "ship": {} }));
         assert!(cfg["icon"].get("hexatri").is_none());
     }
 
     #[test]
     fn visible_hides_hexatri_fields_when_ship_is_chosen() {
-        let motion = FIELDS
-            .iter()
-            .find(|f| f.path() == "icon.hexatri.motion")
-            .unwrap();
+        let motion = field("icon.hexatri.motion");
         assert!(visible(motion, &defaults()));
-        assert!(!visible(motion, &form(&[("icon", "ship")])));
+        assert!(!visible(motion, &with(&[("icon", Some("ship"))])));
         // an absent `icon` means the default branch, which is hexatri -- the
         // control shows checked, so the field it governs must show too
         assert!(visible(motion, &form(&[])));
@@ -224,37 +344,60 @@ mod tests {
 
     #[test]
     fn visible_hides_rain_fields_when_the_toggle_is_off() {
-        let angle = FIELDS
-            .iter()
-            .find(|f| f.path() == "overlay.matrix.angle")
-            .unwrap();
-        let toggle = FIELDS
-            .iter()
-            .find(|f| f.path() == "overlay.matrix")
-            .unwrap();
+        let angle = field("overlay.matrix.angle");
         assert!(!visible(angle, &form(&[])));
         assert!(visible(angle, &form(&[("overlay.matrix", "on")])));
         // the toggle itself is never hidden by its own state
-        assert!(visible(toggle, &form(&[])));
+        assert!(visible(field("overlay.matrix"), &form(&[])));
     }
 
-    /// Everything build() produces must be something the renderer accepts, or
-    /// the mapping is wrong in a way no assertion above would catch.
     #[test]
-    fn every_config_build_produces_renders() {
-        for extra in [
-            vec![],
-            vec![("overlay.matrix", "on")],
-            vec![("icon", "ship")],
-        ] {
-            let mut f = defaults();
-            for (k, v) in &extra {
-                f.retain(|(key, _)| key != k);
-                f.push(((*k).to_string(), (*v).to_string()));
+    fn a_ground_s_snow_shows_only_under_that_ground() {
+        let snow = field("background.summit.snow");
+        assert!(visible(snow, &with(&[("background", Some("summit"))])));
+        assert!(!visible(snow, &with(&[("background", Some("treeline"))])));
+        assert!(!visible(snow, &form(&[])));
+    }
+
+    /// The beanie is checked-to-follow by default, which `page` renders when
+    /// there is no form. `build` reads an unposted follow checkbox as
+    /// unchecked, so a request with no form at all would send the picker's
+    /// colour. That request is the first GET, and its icon is hexatri, so the
+    /// beanie is not visible and the gap cannot be reached. This pins that.
+    #[test]
+    fn the_first_get_cannot_reach_the_follow_gap() {
+        assert!(build(&Form::new()).pointer("/icon/park").is_none());
+    }
+
+    /// Every ground with every head, with and without rain: the mapping is
+    /// wrong in a way no assertion above would catch if the renderer rejects
+    /// what it builds.
+    #[test]
+    fn every_ground_and_head_renders() {
+        let (
+            Field::Choice {
+                branches: grounds, ..
+            },
+            Field::Choice {
+                branches: heads, ..
+            },
+        ) = (field("background"), field("icon"))
+        else {
+            panic!("background and icon are choices")
+        };
+        for ground in *grounds {
+            for head in *heads {
+                for rain in [None, Some("on")] {
+                    let f = with(&[
+                        ("background", Some(ground)),
+                        ("icon", Some(head)),
+                        ("overlay.matrix", rain),
+                    ]);
+                    let cfg = build(&f).to_string();
+                    bgsvg::render_to_string(&cfg, 320, 180)
+                        .unwrap_or_else(|e| panic!("{cfg} was rejected: {e}"));
+                }
             }
-            let cfg = build(&f).to_string();
-            bgsvg::render_to_string(&cfg, 320, 180)
-                .unwrap_or_else(|e| panic!("{cfg} was rejected: {e}"));
         }
     }
 }

@@ -28,7 +28,7 @@ impl Reply {
                 ("Content-Type", content_type.to_string()),
                 // A live server can say this from the first response, so the
                 // entry the ?<store-name> query key used to defeat is never
-                // created. See tasks/lessons.md.
+                // created.
                 ("Cache-Control", "no-store".to_string()),
             ],
             body,
@@ -348,8 +348,9 @@ mod tests {
     }
 
     /// What the browser posts with every control at its default.
-    const DEFAULTS: &str = "seed=0&background.motion=STATIC&background.image=NONE\
-&icon=hexatri&icon.hexatri.motion=ROTATE&overlay.matrix.angle=0\
+    const DEFAULTS: &str = "seed=0&background=trihex&background.trihex.motion=STATIC\
+&background.trihex.image=NONE&icon=hexatri&icon.hexatri.motion=ROTATE\
+&overlay.matrix.angle=0\
 &overlay.matrix.color=%23395e53&res=1080p&res-custom=";
 
     #[test]
@@ -384,6 +385,20 @@ mod tests {
             r.body
         );
         assert!(!r.body.contains(" hidden"), "the banner has to be visible");
+    }
+
+    #[test]
+    fn an_out_of_range_spin_keeps_the_last_render() {
+        // 31 is one over the renderer's limit and reachable by typing
+        let body = DEFAULTS.replace("icon=hexatri", "icon=punk") + "&icon.punk.rider.spin_rpm=31";
+        let r = post("/preview", &body);
+        assert!(
+            r.headers
+                .iter()
+                .any(|(k, v)| *k == "HX-Reswap" && v == "none")
+        );
+        assert!(!r.body.contains("<svg"), "nothing may replace the render");
+        assert!(r.body.contains("icon.punk.rider.spin_rpm"), "{}", r.body);
     }
 
     #[test]

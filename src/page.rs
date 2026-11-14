@@ -1,12 +1,12 @@
 //! The view model. Every control is resolved to exactly what the template
 //! prints, so the template branches on a variant and never computes.
 
-use crate::cfg::{Form, get, with_alpha};
+use crate::cfg::{Form, follow_key, get, with_alpha};
 use crate::schema::{FIELDS, Field};
 use askama::Template;
 
 /// `f-background-motion`, `f-icon-ship` -- the ids the CSS uses.
-fn id(path: &str, value: Option<&str>) -> String {
+pub(crate) fn id(path: &str, value: Option<&str>) -> String {
     let base = format!("f-{}", path.replace('.', "-"));
     match value {
         Some(v) => format!("{base}-{v}"),
@@ -17,6 +17,14 @@ fn id(path: &str, value: Option<&str>) -> String {
 pub struct Opt {
     pub id: String,
     pub value: String,
+    pub checked: bool,
+}
+
+/// The checkbox that makes a colour follow something else.
+pub struct Follow {
+    pub id: String,
+    pub name: String,
+    pub label: &'static str,
     pub checked: bool,
 }
 
@@ -47,6 +55,7 @@ pub enum Control {
         label: &'static str,
         swatch: String,
         full: String,
+        follow: Option<Follow>,
     },
 }
 
@@ -116,7 +125,18 @@ pub fn controls(form: Option<&Form>) -> Vec<Control> {
                     None => *def,
                 },
             },
-            Field::Color { path, label, def } => {
+            Field::Flag { path, label } => Control::Toggle {
+                id: id(path, None),
+                name: path,
+                label,
+                checked: value(path).is_some(),
+            },
+            Field::Color {
+                path,
+                label,
+                def,
+                follow: follow_label,
+            } => {
                 // the posted value is #rrggbb; the output shows the value the
                 // config will carry, from the function that builds it, so the
                 // two cannot disagree
@@ -129,6 +149,14 @@ pub fn controls(form: Option<&Form>) -> Vec<Control> {
                     label,
                     swatch: full.chars().take(7).collect(),
                     full,
+                    // checked on a first GET, else as posted: unchecked
+                    // checkboxes are not sent
+                    follow: follow_label.map(|label| Follow {
+                        id: format!("{}-follow", id(path, None)),
+                        name: follow_key(path),
+                        label,
+                        checked: form.is_none_or(|f| get(f, &follow_key(path)).is_some()),
+                    }),
                 }
             }
         })
@@ -160,28 +188,38 @@ pub struct Preview {
 mod tests {
     use super::*;
 
-    #[test]
-    fn defaults_check_the_schema_default_in_every_group() {
-        let cs = controls(None);
-        let checked: Vec<&str> = cs
-            .iter()
-            .filter_map(|c| match c {
-                Control::Seg { options, .. } => {
-                    options.iter().find(|o| o.checked).map(|o| o.value.as_str())
-                }
+    fn seg<'a>(cs: &'a [Control], name: &str) -> &'a [Opt] {
+        cs.iter()
+            .find_map(|c| match c {
+                Control::Seg {
+                    name: n, options, ..
+                } if *n == name => Some(options.as_slice()),
                 _ => None,
             })
-            .collect();
-        assert_eq!(checked, ["STATIC", "NONE", "hexatri", "ROTATE"]);
+            .unwrap_or_else(|| panic!("no segmented control named {name}"))
+    }
+
+    #[test]
+    fn every_group_checks_its_schema_default() {
+        let cs = controls(None);
+        for f in FIELDS {
+            let (Field::Enum { path, def, .. } | Field::Choice { path, def, .. }) = f else {
+                continue;
+            };
+            let checked: Vec<&str> = seg(&cs, path)
+                .iter()
+                .filter(|o| o.checked)
+                .map(|o| o.value.as_str())
+                .collect();
+            assert_eq!(checked, [*def], "{path}");
+        }
     }
 
     #[test]
     fn a_posted_form_wins_over_the_schema_default() {
-        let form: Form = vec![("background.motion".into(), "SCAN".into())];
+        let form: Form = vec![("background.trihex.motion".into(), "SCAN".into())];
         let cs = controls(Some(&form));
-        let Control::Seg { options, .. } = &cs[1] else {
-            panic!("field 1 is a segmented control")
-        };
+        let options = seg(&cs, "background.trihex.motion");
         assert!(options.iter().find(|o| o.value == "SCAN").unwrap().checked);
         assert!(
             !options
@@ -241,7 +279,7 @@ mod tests {
             "hx-post=\"/preview\"",
             "<form id=\"cfg\" method=\"post\"",
             "id=\"f-icon-ship\"",
-            "name=\"background.motion\"",
+            "name=\"background.trihex.motion\"",
             "id=\"f-overlay-matrix\"",
             "formaction=\"/theme\"",
             "formaction=\"/download.svg\"",
@@ -252,6 +290,10 @@ mod tests {
             "data-theme-name=\"dark\"",
             "data-field=\"icon.hexatri.motion\"",
             "data-field=\"overlay.matrix.angle\"",
+            "id=\"f-icon-park-beanie-follow\"",
+            "data-field=\"icon.park.beanie.follow\"",
+            "data-field=\"icon.punk.rider.gear\"",
+            "data-field=\"zine.spot\"",
             // the visible word alone says neither that this is a theme control
             // nor that pressing it switches anything, and it has to stay
             // inside the accessible name for WCAG 2.5.3

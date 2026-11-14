@@ -5,6 +5,14 @@
 //! `path` is a dotted path into the config JSON, and it is also each control's
 //! `name` attribute -- form encoding keys on `name`, so the two are one thing.
 //! A `oneof` is a `Choice`: its value names which branch is present.
+//!
+//! A field is shown, and sent, only when every `Gate` from `gates()` holds:
+//! the branch it sits under is the selected one, the toggle it sits under is
+//! checked, some selected item carries one of its mood block's moods, and a
+//! colour that can follow is not following. `cfg::holds` decides each gate for
+//! a posted form; the generated stylesheet states the same gates in CSS.
+
+use bgsvg::mood::{MOODS, Mood};
 
 pub enum Field {
     Number {
@@ -27,15 +35,25 @@ pub enum Field {
         branches: &'static [&'static str],
         def: &'static str,
     },
+    /// A message that is merely present: checked sends `{}`.
     Toggle {
         path: &'static str,
         label: &'static str,
         def: bool,
     },
+    /// A proto `bool`: checked sends `true`, unchecked sends nothing (the
+    /// proto3 zero). Separate from `Toggle` because that one sends `{}`.
+    Flag {
+        path: &'static str,
+        label: &'static str,
+    },
+    /// `follow` is the label of a checkbox that, while checked, omits the
+    /// colour from the config so the renderer derives it.
     Color {
         path: &'static str,
         label: &'static str,
         def: &'static str,
+        follow: Option<&'static str>,
     },
 }
 
@@ -46,9 +64,85 @@ impl Field {
             | Field::Enum { path, .. }
             | Field::Choice { path, .. }
             | Field::Toggle { path, .. }
+            | Field::Flag { path, .. }
             | Field::Color { path, .. } => path,
         }
     }
+}
+
+/// One condition on a field being shown and sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    /// `choice` selects `branch`; an unposted choice means `def`.
+    Branch {
+        choice: &'static str,
+        branch: &'static str,
+        def: &'static str,
+    },
+    /// The toggle at this path is checked.
+    Toggle(&'static str),
+    /// Some selected item carries one of the moods of the `MOODS` block.
+    Mood {
+        block: &'static str,
+        moods: &'static [Mood],
+    },
+    /// The colour at this path is not following something else.
+    Unfollowed(&'static str),
+}
+
+/// The gates a field answers to, in the order branch, toggle, mood, follow.
+pub fn gates(field: &Field) -> Vec<Gate> {
+    let path = field.path();
+    // the segment after `parent.`, when `path` sits under `parent`
+    let under = |parent: &'static str| path.strip_prefix(parent)?.strip_prefix('.');
+    let mut out = Vec::new();
+    for f in FIELDS {
+        if let Field::Choice { path: c, def, .. } = f
+            && let Some(rest) = under(c)
+        {
+            let branch = rest.split('.').next().unwrap_or(rest);
+            out.push(Gate::Branch {
+                choice: c,
+                branch,
+                def,
+            });
+        }
+    }
+    for f in FIELDS {
+        if let Field::Toggle { path: t, .. } = f
+            && under(t).is_some()
+        {
+            out.push(Gate::Toggle(t));
+        }
+    }
+    for (block, moods) in MOODS {
+        if is_mood_block(block) && under(block).is_some() {
+            out.push(Gate::Mood { block, moods });
+        }
+    }
+    if let Field::Color {
+        path,
+        follow: Some(_),
+        ..
+    } = field
+    {
+        out.push(Gate::Unfollowed(path));
+    }
+    out
+}
+
+/// A `MOODS` key that is neither a `Choice` branch nor a `Toggle`: a block of
+/// settings that belongs to a mood as a whole.
+fn is_mood_block(key: &str) -> bool {
+    !FIELDS.iter().any(|f| match f {
+        Field::Choice { path, branches, .. } => branches.iter().any(|b| {
+            key.strip_prefix(path)
+                .and_then(|r| r.strip_prefix('.'))
+                .is_some_and(|r| r == *b)
+        }),
+        Field::Toggle { path, .. } => *path == key,
+        _ => false,
+    })
 }
 
 pub static FIELDS: &[Field] = &[
@@ -60,22 +154,46 @@ pub static FIELDS: &[Field] = &[
         step: 1,
         def: 0,
     },
+    Field::Choice {
+        path: "background",
+        label: "Background",
+        branches: &["trihex", "summit", "treeline", "halfpipe"],
+        def: "trihex",
+    },
     Field::Enum {
-        path: "background.motion",
+        path: "background.trihex.motion",
         label: "Background motion",
         values: &["STATIC", "SCAN", "LIGHTS", "CLOSEOPEN"],
         def: "STATIC",
     },
     Field::Enum {
-        path: "background.image",
+        path: "background.trihex.image",
         label: "Background image",
         values: &["NONE", "STARFIELD"],
         def: "NONE",
     },
+    Field::Enum {
+        path: "background.summit.snow",
+        label: "Snow",
+        values: &["FLURRY", "NO_SNOW", "BLIZZARD"],
+        def: "FLURRY",
+    },
+    Field::Enum {
+        path: "background.treeline.snow",
+        label: "Snow",
+        values: &["FLURRY", "NO_SNOW", "BLIZZARD"],
+        def: "FLURRY",
+    },
+    Field::Enum {
+        path: "background.halfpipe.snow",
+        label: "Snow",
+        values: &["FLURRY", "NO_SNOW", "BLIZZARD"],
+        def: "FLURRY",
+    },
     Field::Choice {
         path: "icon",
         label: "Icon",
-        branches: &["hexatri", "ship"],
+        branches: &["hexatri", "ship", "punk", "park", "local"],
         def: "hexatri",
     },
     Field::Enum {
@@ -83,6 +201,164 @@ pub static FIELDS: &[Field] = &[
         label: "Icon motion",
         values: &["ROTATE", "STATIC"],
         def: "ROTATE",
+    },
+    Field::Enum {
+        path: "icon.punk.rider.gear",
+        label: "Gear",
+        values: &["BOARD", "CROSSED_SKIS"],
+        def: "BOARD",
+    },
+    Field::Number {
+        path: "icon.punk.rider.spin_rpm",
+        label: "Spin (turns a minute)",
+        min: 0,
+        max: 30,
+        step: 1,
+        def: 8,
+    },
+    Field::Flag {
+        path: "icon.punk.rider.counter_clockwise",
+        label: "Spin counter-clockwise",
+    },
+    Field::Enum {
+        path: "icon.punk.rider.motion",
+        label: "Head motion",
+        values: &["STILL", "BOB", "SWAY"],
+        def: "STILL",
+    },
+    Field::Number {
+        path: "icon.punk.rider.bpm",
+        label: "Beat (bpm)",
+        min: 40,
+        max: 200,
+        step: 1,
+        def: 96,
+    },
+    Field::Flag {
+        path: "icon.punk.crest_wave",
+        label: "Crest wave",
+    },
+    Field::Flag {
+        path: "icon.punk.rainbow_flow",
+        label: "Rainbow flow",
+    },
+    Field::Flag {
+        path: "icon.punk.chatter",
+        label: "Chatter",
+    },
+    Field::Enum {
+        path: "icon.punk.eyes",
+        label: "Eyes",
+        values: &["STILL", "POP"],
+        def: "STILL",
+    },
+    Field::Enum {
+        path: "icon.park.rider.gear",
+        label: "Gear",
+        values: &["BOARD", "CROSSED_SKIS"],
+        def: "BOARD",
+    },
+    Field::Number {
+        path: "icon.park.rider.spin_rpm",
+        label: "Spin (turns a minute)",
+        min: 0,
+        max: 30,
+        step: 1,
+        def: 8,
+    },
+    Field::Flag {
+        path: "icon.park.rider.counter_clockwise",
+        label: "Spin counter-clockwise",
+    },
+    Field::Enum {
+        path: "icon.park.rider.motion",
+        label: "Head motion",
+        values: &["STILL", "BOB", "SWAY"],
+        def: "STILL",
+    },
+    Field::Number {
+        path: "icon.park.rider.bpm",
+        label: "Beat (bpm)",
+        min: 40,
+        max: 200,
+        step: 1,
+        def: 96,
+    },
+    Field::Flag {
+        path: "icon.park.pompom",
+        label: "Pompom",
+    },
+    Field::Flag {
+        path: "icon.park.lens_flow",
+        label: "Lens flow",
+    },
+    Field::Flag {
+        path: "icon.park.glint",
+        label: "Glint",
+    },
+    Field::Flag {
+        path: "icon.park.breath",
+        label: "Breath",
+    },
+    Field::Color {
+        path: "icon.park.beanie",
+        label: "Beanie",
+        def: "#e63946",
+        follow: Some("Beanie follows spot ink"),
+    },
+    Field::Enum {
+        path: "icon.local.rider.gear",
+        label: "Gear",
+        values: &["BOARD", "CROSSED_SKIS"],
+        def: "BOARD",
+    },
+    Field::Number {
+        path: "icon.local.rider.spin_rpm",
+        label: "Spin (turns a minute)",
+        min: 0,
+        max: 30,
+        step: 1,
+        def: 8,
+    },
+    Field::Flag {
+        path: "icon.local.rider.counter_clockwise",
+        label: "Spin counter-clockwise",
+    },
+    Field::Enum {
+        path: "icon.local.rider.motion",
+        label: "Head motion",
+        values: &["STILL", "BOB", "SWAY"],
+        def: "STILL",
+    },
+    Field::Number {
+        path: "icon.local.rider.bpm",
+        label: "Beat (bpm)",
+        min: 40,
+        max: 200,
+        step: 1,
+        def: 96,
+    },
+    Field::Flag {
+        path: "icon.local.beard_wind",
+        label: "Beard wind",
+    },
+    Field::Flag {
+        path: "icon.local.frost",
+        label: "Frost",
+    },
+    Field::Flag {
+        path: "icon.local.glint",
+        label: "Glint",
+    },
+    Field::Flag {
+        path: "icon.local.breath",
+        label: "Breath",
+    },
+    Field::Color {
+        path: "zine.spot",
+        label: "Spot ink",
+        def: "#e63946",
+        follow: None,
     },
     Field::Toggle {
         path: "overlay.matrix",
@@ -101,6 +377,7 @@ pub static FIELDS: &[Field] = &[
         path: "overlay.matrix.color",
         label: "Rain colour",
         def: "#395e53b3",
+        follow: None,
     },
 ];
 
@@ -109,9 +386,19 @@ pub static FIELDS: &[Field] = &[
 /// drift test verifies cannot disagree.
 #[cfg(test)]
 const ENUM_PROTO_NAMES: &[(&str, &str)] = &[
-    ("background.motion", ".svg_builder.Background.Motion"),
-    ("background.image", ".svg_builder.Background.Image"),
+    ("background.trihex.motion", ".svg_builder.Trihex.Motion"),
+    ("background.trihex.image", ".svg_builder.Trihex.Image"),
+    ("background.summit.snow", ".svg_builder.Snow"),
+    ("background.treeline.snow", ".svg_builder.Snow"),
+    ("background.halfpipe.snow", ".svg_builder.Snow"),
     ("icon.hexatri.motion", ".svg_builder.Hexatri.Motion"),
+    ("icon.punk.rider.gear", ".svg_builder.Rider.Gear"),
+    ("icon.punk.rider.motion", ".svg_builder.Rider.Motion"),
+    ("icon.park.rider.gear", ".svg_builder.Rider.Gear"),
+    ("icon.park.rider.motion", ".svg_builder.Rider.Motion"),
+    ("icon.local.rider.gear", ".svg_builder.Rider.Gear"),
+    ("icon.local.rider.motion", ".svg_builder.Rider.Motion"),
+    ("icon.punk.eyes", ".svg_builder.Punk.Eyes"),
 ];
 
 #[cfg(test)]
@@ -209,6 +496,42 @@ mod tests {
             }
         }
         problems
+    }
+
+    #[test]
+    fn gates_follow_the_path() {
+        let g = |p: &str| gates(FIELDS.iter().find(|f| f.path() == p).unwrap());
+        assert_eq!(g("seed"), vec![]);
+        assert_eq!(
+            g("icon.punk.rider.gear"),
+            vec![Gate::Branch {
+                choice: "icon",
+                branch: "punk",
+                def: "hexatri"
+            }]
+        );
+        assert_eq!(
+            g("overlay.matrix.angle"),
+            vec![Gate::Toggle("overlay.matrix")]
+        );
+        assert_eq!(
+            g("zine.spot"),
+            vec![Gate::Mood {
+                block: "zine",
+                moods: &[Mood::Zine]
+            }]
+        );
+        assert_eq!(
+            g("icon.park.beanie"),
+            vec![
+                Gate::Branch {
+                    choice: "icon",
+                    branch: "park",
+                    def: "hexatri"
+                },
+                Gate::Unfollowed("icon.park.beanie"),
+            ]
+        );
     }
 
     #[test]
