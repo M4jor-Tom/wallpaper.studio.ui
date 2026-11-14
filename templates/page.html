@@ -12,9 +12,12 @@
   <body>
     {# The form carries no htmx attributes, so its submit buttons submit
        natively. #stage listens on its behalf. `changed` is deliberately absent:
-       it tests the value of the element the trigger is on, and this is a div. #}
+       it tests the value of the element the trigger is on, and this is a div.
+       The triggers are #controls and #export rather than #cfg because the mood
+       toggles sit in the form too but change nothing the renderer sees, and a
+       swap would restart every animation. #}
     <div id="stage" hx-post="/preview" hx-include="#cfg"
-         hx-trigger="input delay:100ms from:#cfg" hx-swap="innerHTML">{{ svg|safe }}</div>
+         hx-trigger="input delay:100ms from:#controls, input delay:100ms from:#export" hx-swap="innerHTML">{{ svg|safe }}</div>
     <div id="dock">
       <header>
         {# The form's default button, and the reason it is first: implicit
@@ -29,6 +32,14 @@
       <main>
         <form id="cfg" method="post">
           <p id="error" role="alert"{% if error.is_empty() %} hidden{% endif %}>{{ error }}</p>
+          <fieldset class="seg" id="moods">
+            <legend>Moods</legend><div class="seg-track">
+            {% for m in moods %}
+            <input type="checkbox" id="{{ m.id }}" name="mood" value="{{ m.value }}"{% if m.checked %} checked{% endif %}>
+            <label for="{{ m.id }}">{{ m.value }}</label>
+            {% endfor %}
+            </div>
+          </fieldset>
           <section id="controls" aria-label="Configuration">
             {% for c in controls %}{% match c %}
             {% when Control::Number { id, name, label, min, max, step, value } %}

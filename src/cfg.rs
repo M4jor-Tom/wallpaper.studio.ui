@@ -401,4 +401,16 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_mood_toggles_never_reach_the_config() {
+        let plain = build(&defaults());
+        let mut one = defaults();
+        one.push(("mood".into(), "blueprint".into()));
+        let mut both = defaults();
+        both.push(("mood".into(), "zine".into()));
+        both.push(("mood".into(), "blueprint".into()));
+        assert_eq!(build(&one), plain);
+        assert_eq!(build(&both), plain);
+    }
 }

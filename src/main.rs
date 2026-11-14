@@ -97,6 +97,7 @@ fn page(form: Option<&Form>, theme: &'static str, error: String) -> Reply {
         error,
         svg,
         style: page::style(),
+        moods: page::moods(form),
     }
     .render()
     .expect("the page template renders");
@@ -261,6 +262,10 @@ mod tests {
         assert_eq!(r.status, 200);
         assert!(r.body.contains("<svg"), "the first paint carries a render");
         assert!(r.body.contains("id=\"cfg\""));
+        assert!(
+            r.body
+                .contains("id=\"mood-blueprint\" name=\"mood\" value=\"blueprint\" checked")
+        );
         assert!(
             r.headers
                 .iter()
@@ -583,6 +588,20 @@ mod tests {
         assert_eq!(
             *cd,
             "attachment; filename=\"zine-summit-flurry-rotate-hexatri-none-1920x1080.svg\"",
+        );
+    }
+
+    #[test]
+    fn a_theme_press_keeps_the_mood_toggles() {
+        let body = format!("{DEFAULTS}&mood=zine&theme=dark");
+        let r = route(&Method::Post, "/theme", &body, None);
+        assert!(
+            r.body
+                .contains("id=\"mood-zine\" name=\"mood\" value=\"zine\" checked")
+        );
+        assert!(
+            r.body
+                .contains("id=\"mood-blueprint\" name=\"mood\" value=\"blueprint\">")
         );
     }
 }

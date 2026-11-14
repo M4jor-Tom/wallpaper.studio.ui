@@ -4,7 +4,7 @@
 use crate::cfg::{Form, follow_key, get, with_alpha};
 use crate::schema::{FIELDS, Field, Gate, gates};
 use askama::Template;
-use bgsvg::mood::MOODS;
+use bgsvg::mood::{MOODS, Mood};
 use std::fmt::Write;
 use std::sync::LazyLock;
 
@@ -73,12 +73,61 @@ fn visibility_css() -> String {
     css
 }
 
+/// The mood filter: an option or toggle only some moods use is hidden unless
+/// one of those moods is on, and unless it is itself checked -- so a scene
+/// that already uses it never loses the control that shows it. With every
+/// mood off the rule matches the same, which leaves the checked options.
+/// Like `visibility_css` it is CSS only: ticking a mood changes nothing the
+/// renderer sees.
+fn mood_filter_css() -> String {
+    let mut css = String::new();
+    for (key, moods) in MOODS {
+        let Some(x) = item_id(key) else { continue };
+        let toggles: Vec<String> = moods
+            .iter()
+            .map(|m| format!("#mood-{}", m.as_str()))
+            .collect();
+        let off = format!("#cfg:not(:has(:is({}):checked))", toggles.join(", "));
+        let is_toggle = FIELDS
+            .iter()
+            .any(|f| matches!(f, Field::Toggle { path, .. } if path == key));
+        if is_toggle {
+            writeln!(
+                css,
+                "{off} [data-field=\"{key}\"]:not(:has(#{x}:checked)) {{ display: none }}"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                css,
+                "{off} :is(#{x}:not(:checked), #{x}:not(:checked) + label) {{ display: none }}"
+            )
+            .unwrap();
+        }
+    }
+    css
+}
+
 /// The dock's visibility rules, built once. Printed unescaped in `<head>`:
 /// every name in it is a `FIELDS` or `MOODS` string, checked selector-safe by
 /// a test.
 pub fn style() -> &'static str {
-    static STYLE: LazyLock<String> = LazyLock::new(visibility_css);
+    static STYLE: LazyLock<String> = LazyLock::new(|| visibility_css() + &mood_filter_css());
     &STYLE
+}
+
+/// One toggle per mood. They are plain checkboxes of the form so a theme
+/// press, which re-renders from the posted form, keeps them; `cfg::build`
+/// never reads `mood`.
+pub fn moods(form: Option<&Form>) -> Vec<Opt> {
+    Mood::ALL
+        .iter()
+        .map(|m| Opt {
+            id: format!("mood-{}", m.as_str()),
+            value: m.as_str().to_string(),
+            checked: form.is_none_or(|f| f.iter().any(|(k, v)| k == "mood" && v == m.as_str())),
+        })
+        .collect()
 }
 
 pub struct Opt {
@@ -244,6 +293,8 @@ pub struct Page {
     pub svg: String,
     /// `style()`: CSS generated from the schema's gates
     pub style: &'static str,
+    /// One checkbox per mood; which of them are on is the browser's alone
+    pub moods: Vec<Opt>,
 }
 
 #[derive(Template)]
@@ -339,6 +390,7 @@ mod tests {
             error: String::new(),
             svg: "<svg id=\"x\"/>".into(),
             style: style(),
+            moods: moods(None),
         }
         .render()
         .expect("the page template renders");
@@ -393,6 +445,7 @@ mod tests {
             error: String::new(),
             svg: String::new(),
             style: style(),
+            moods: moods(None),
         }
         .render()
         .expect("the page template renders");
@@ -485,10 +538,61 @@ mod tests {
             error: String::new(),
             svg: String::new(),
             style: style(),
+            moods: moods(None),
         }
         .render()
         .unwrap();
         assert!(html.contains(r#"[data-field^="icon.punk."]"#), "{html}");
         assert!(!html.contains("&#34;"), "{html}");
+    }
+
+    #[test]
+    fn moods_are_all_on_until_a_form_says_otherwise() {
+        let on = moods(None);
+        assert_eq!(
+            on.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(),
+            ["blueprint", "zine"]
+        );
+        assert_eq!(
+            on.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ["mood-blueprint", "mood-zine"]
+        );
+        assert!(on.iter().all(|o| o.checked));
+        let zine = moods(Some(&vec![("mood".into(), "zine".into())]));
+        assert_eq!(
+            zine.iter().map(|o| o.checked).collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert!(moods(Some(&Form::new())).iter().all(|o| !o.checked));
+    }
+
+    #[test]
+    fn the_filter_hides_an_unchecked_option_of_a_mood_that_is_off() {
+        let css = style();
+        for line in [
+            "#cfg:not(:has(:is(#mood-blueprint):checked)) :is(#f-icon-ship:not(:checked), #f-icon-ship:not(:checked) + label) { display: none }",
+            "#cfg:not(:has(:is(#mood-blueprint):checked)) [data-field=\"overlay.matrix\"]:not(:has(#f-overlay-matrix:checked)) { display: none }",
+        ] {
+            assert!(css.contains(line), "{line}\n{css}");
+        }
+    }
+
+    #[test]
+    fn a_mood_toggle_does_not_trigger_a_preview() {
+        let html = Page {
+            theme: "",
+            controls: controls(None),
+            resolutions: &bgsvg::params::RESOLUTIONS,
+            res: "1080p".into(),
+            res_custom: String::new(),
+            error: String::new(),
+            svg: String::new(),
+            style: style(),
+            moods: moods(None),
+        }
+        .render()
+        .unwrap();
+        assert!(html.contains("from:#controls, input delay:100ms from:#export\""));
+        assert!(!html.contains("from:#cfg"));
     }
 }
