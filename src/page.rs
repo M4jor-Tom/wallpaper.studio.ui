@@ -6,10 +6,9 @@ use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use askama::Template;
 use bgsvg::mood::{MOODS, Mood};
 use std::fmt::Write;
-use std::sync::LazyLock;
 
 /// `f-background-trihex-motion`, `f-icon-ship` -- the ids the CSS uses.
-pub(crate) fn id(path: &str, value: Option<&str>) -> String {
+fn id(path: &str, value: Option<&str>) -> String {
     let base = format!("f-{}", path.replace('.', "-"));
     match value {
         Some(v) => format!("{base}-{v}"),
@@ -89,12 +88,10 @@ fn mood_filter_css() -> String {
     css
 }
 
-/// The dock's visibility rules, built once. Printed unescaped in `<head>`:
-/// every name in it is a `FIELDS` or `MOODS` string, checked selector-safe by
-/// a test.
-pub fn style() -> &'static str {
-    static STYLE: LazyLock<String> = LazyLock::new(|| visibility_css() + &mood_filter_css());
-    &STYLE
+/// The dock's visibility rules. Printed unescaped in `<head>`: every name in
+/// it is a `FIELDS` or `MOODS` string, checked selector-safe by a test.
+pub fn style() -> String {
+    visibility_css() + &mood_filter_css()
 }
 
 /// One toggle per mood. They are plain checkboxes of the form so a theme
@@ -277,7 +274,7 @@ pub struct Page {
     pub error: String,
     pub svg: String,
     /// `style()`: CSS generated from the schema's gates
-    pub style: &'static str,
+    pub style: String,
     /// One checkbox per mood; which of them are on is the browser's alone
     pub moods: Vec<Opt>,
 }
@@ -366,19 +363,7 @@ mod tests {
 
     #[test]
     fn the_page_renders_the_markup_the_stylesheet_expects() {
-        let html = Page {
-            theme: "dark",
-            controls: controls(None),
-            resolutions: &bgsvg::params::RESOLUTIONS,
-            res: "1080p".into(),
-            res_custom: String::new(),
-            error: String::new(),
-            svg: "<svg id=\"x\"/>".into(),
-            style: style(),
-            moods: moods(None),
-        }
-        .render()
-        .expect("the page template renders");
+        let html = render_page("dark", "<svg id=\"x\"/>");
 
         for needle in [
             "<html lang=\"en\" data-theme=\"dark\">",
@@ -421,19 +406,7 @@ mod tests {
 
     #[test]
     fn no_theme_cookie_omits_the_attribute_entirely() {
-        let html = Page {
-            theme: "",
-            controls: controls(None),
-            resolutions: &bgsvg::params::RESOLUTIONS,
-            res: "1080p".into(),
-            res_custom: String::new(),
-            error: String::new(),
-            svg: String::new(),
-            style: style(),
-            moods: moods(None),
-        }
-        .render()
-        .expect("the page template renders");
+        let html = render_page("", "");
         assert!(html.contains("<html lang=\"en\">"), "{html}");
         // not `contains("data-theme")`: that also matches the unrelated
         // `data-theme-name` on each of the two theme buttons
@@ -457,10 +430,21 @@ mod tests {
         assert!(html.contains("<svg/>"), "the render is not: {html}");
     }
 
-    fn line_ending<'a>(css: &'a str, tail: &str) -> &'a str {
-        css.lines()
-            .find(|l| l.ends_with(tail))
-            .unwrap_or_else(|| panic!("no rule ends in {tail}\n{css}"))
+    /// The first-GET page, with this theme and this render.
+    fn render_page(theme: &'static str, svg: &str) -> String {
+        Page {
+            theme,
+            controls: controls(None),
+            resolutions: &bgsvg::params::RESOLUTIONS,
+            res: "1080p".into(),
+            res_custom: String::new(),
+            error: String::new(),
+            svg: svg.into(),
+            style: style(),
+            moods: moods(None),
+        }
+        .render()
+        .expect("the page template renders")
     }
 
     #[test]
@@ -476,7 +460,11 @@ mod tests {
 
     #[test]
     fn spot_ink_hides_until_a_zine_item_is_checked() {
-        let rule = line_ending(style(), r#"[data-field^="zine."] { display: none }"#);
+        let css = style();
+        let rule = css
+            .lines()
+            .find(|l| l.ends_with(r#"[data-field^="zine."] { display: none }"#))
+            .expect("a rule for the zine block");
         assert!(rule.contains("#f-background-summit"), "{rule}");
         assert!(rule.contains("#f-icon-local"), "{rule}");
         assert!(!rule.contains("#f-icon-ship"), "{rule}");
@@ -514,19 +502,7 @@ mod tests {
 
     #[test]
     fn the_page_carries_the_generated_style_unescaped() {
-        let html = Page {
-            theme: "",
-            controls: controls(None),
-            resolutions: &bgsvg::params::RESOLUTIONS,
-            res: "1080p".into(),
-            res_custom: String::new(),
-            error: String::new(),
-            svg: String::new(),
-            style: style(),
-            moods: moods(None),
-        }
-        .render()
-        .unwrap();
+        let html = render_page("", "");
         assert!(html.contains(r#"[data-field^="icon.punk."]"#), "{html}");
         assert!(!html.contains("&#34;"), "{html}");
     }
@@ -564,19 +540,7 @@ mod tests {
 
     #[test]
     fn a_mood_toggle_does_not_trigger_a_preview() {
-        let html = Page {
-            theme: "",
-            controls: controls(None),
-            resolutions: &bgsvg::params::RESOLUTIONS,
-            res: "1080p".into(),
-            res_custom: String::new(),
-            error: String::new(),
-            svg: String::new(),
-            style: style(),
-            moods: moods(None),
-        }
-        .render()
-        .unwrap();
+        let html = render_page("", "");
         assert!(html.contains("from:#controls, input delay:100ms from:#export\""));
         assert!(!html.contains("from:#cfg"));
     }
