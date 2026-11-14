@@ -272,6 +272,14 @@ input[type="number"], input[type="color"], input[type="text"], select {
   gap: var(--space);
 }
 
+/* Which dock rows show or hide is not written here: `page::style()` generates
+   those rules from `FIELDS` into the page's <head>, so `cfg::visible` and the
+   CSS cannot disagree. */
+
+/* #moods is a direct child of the #cfg grid, so `.seg`'s bottom margin would
+   stack on the grid gap and double the space under it. */
+#moods { margin-bottom: 0; }
+
 /* Two buttons, one visible. Each is labelled with the theme it is shown
    *under* -- the one in force, which is what the single old button read -- and
    carries the theme a press moves to in its `value`. Label and destination are
