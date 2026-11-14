@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn toggling_the_theme_sets_the_cookie_and_keeps_the_config() {
-        // the Blueprint button: visible under a light palette, posts the
+        // the Light button: visible under a light palette, posts the
         // target it goes to, not a flip of the current one
         let body = format!(
             "{}&theme=dark",

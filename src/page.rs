@@ -419,7 +419,7 @@ mod tests {
             // the visible word alone says neither that this is a theme control
             // nor that pressing it switches anything, and it has to stay
             // inside the accessible name for WCAG 2.5.3
-            "aria-label=\"Theme: Blueprint. Switch.\">Blueprint<",
+            "aria-label=\"Theme: Light. Switch.\">Light<",
             "aria-label=\"Theme: Void. Switch.\">Void<",
         ] {
             assert!(html.contains(needle), "missing {needle}\n{html}");
