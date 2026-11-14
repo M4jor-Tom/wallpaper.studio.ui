@@ -552,7 +552,7 @@ mod tests {
             .find(|(k, _)| *k == "Content-Disposition")
             .unwrap()
             .1;
-        // background.motion stays STATIC, and a ship's foreground reads
+        // background.trihex.motion stays STATIC, and a ship's foreground reads
         // "static" too -- the slug is fully determined, not a guess
         assert_eq!(
             *cd,

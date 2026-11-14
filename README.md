@@ -81,7 +81,9 @@ only thing that comes back out is a render.
 One page and one form. Every control's `name` is its dotted path into the
 config -- `seed`, `background.trihex.motion`, `overlay.matrix.color` -- so the form is
 the config, spelled the only way a browser can spell one. Typing anywhere in
-it posts the whole form to `/preview`; the server rebuilds the JSON from those
+it posts the whole form to `/preview` (the mood toggles are the exception: they
+only change which options the dock offers, never the config, so they post
+nothing); the server rebuilds the JSON from those
 paths, renders it, and htmx swaps the SVG into the stage. A config the renderer
 refuses does not blank the stage: the reply carries the reason into the banner
 out of band and tells htmx to swap nothing, so the last good render stays up
