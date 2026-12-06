@@ -273,7 +273,7 @@ fn selectors(design: &Value) -> Form {
         .iter()
         .filter_map(|field| {
             let path = field.path();
-            let node = path.split('.').try_fold(design, |v, k| v.get(k))?;
+            let node = cfg::at_path(design, path)?;
             let selected = match field {
                 Field::Choice { branches, .. } => {
                     *branches.iter().find(|b| node[**b].is_object())?

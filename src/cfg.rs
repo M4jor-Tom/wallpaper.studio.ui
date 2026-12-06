@@ -8,6 +8,7 @@
 
 use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 pub type Form = Vec<(String, String)>;
 
@@ -77,21 +78,12 @@ pub fn with_alpha(swatch: &str, def: &str) -> String {
     format!("{swatch}{alpha}")
 }
 
-/// Set one dotted path, creating the objects on the way and replacing only the
-/// leaf. FIELDS is ordered so a branch is created before the fields inside it.
-pub(crate) fn set(cfg: &mut Value, path: &str, value: Value) {
-    let keys: Vec<&str> = path.split('.').collect();
-    let (last, parents) = keys.split_last().expect("a path has at least one key");
-    let mut node = cfg;
-    for k in parents {
-        if !node.get(*k).is_some_and(Value::is_object) {
-            node[*k] = json!({});
-        }
-        node = node.get_mut(*k).expect("just created");
-    }
-    // Protobuf JSON also accepts lowerCamelCase. When patching an existing
-    // Design leaf, don't leave two spellings for the generator to reject.
-    if let Some((head, tail)) = last.split_once('_') {
+// Protobuf JSON accepts both the schema name and lowerCamelCase. Use the
+// spelling already in the document so reading and patching agree.
+fn field_key<'a>(node: &Value, key: &'a str) -> Cow<'a, str> {
+    if let Some((head, tail)) = key.split_once('_')
+        && node.get(key).is_none()
+    {
         let mut alias = head.to_owned();
         for word in tail.split('_') {
             let mut chars = word.chars();
@@ -100,12 +92,33 @@ pub(crate) fn set(cfg: &mut Value, path: &str, value: Value) {
                 alias.push_str(chars.as_str());
             }
         }
-        if let Some(existing) = node.get_mut(alias) {
-            *existing = value;
-            return;
+        if node.get(&alias).is_some() {
+            return Cow::Owned(alias);
         }
     }
-    node[*last] = value;
+    Cow::Borrowed(key)
+}
+
+pub(crate) fn at_path<'a>(cfg: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split('.')
+        .try_fold(cfg, |node, key| node.get(field_key(node, key).as_ref()))
+}
+
+/// Set one dotted path, creating the objects on the way and replacing only the
+/// leaf. FIELDS is ordered so a branch is created before the fields inside it.
+pub(crate) fn set(cfg: &mut Value, path: &str, value: Value) {
+    let keys: Vec<&str> = path.split('.').collect();
+    let (last, parents) = keys.split_last().expect("a path has at least one key");
+    let mut node = cfg;
+    for key in parents {
+        let key = field_key(node, key);
+        node = &mut node[key.as_ref()];
+        if !node.is_object() {
+            *node = json!({});
+        }
+    }
+    let key = field_key(node, last);
+    node[key.as_ref()] = value;
 }
 
 pub fn build(form: &Form) -> Value {

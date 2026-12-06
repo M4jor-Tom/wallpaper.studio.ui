@@ -100,7 +100,7 @@ pub fn editor_form(p: &Project) -> Form {
     let mut form = Form::new();
     for field in FIELDS {
         let path = field.path();
-        let node = path.split('.').try_fold(&p.design, |v, k| v.get(k));
+        let node = cfg::at_path(&p.design, path);
         let value = match field {
             Field::Choice { branches, .. } => node
                 .and_then(|v| branches.iter().find(|b| v[**b].is_object()))
@@ -168,6 +168,28 @@ mod tests {
             let form = cfg::parse(&format!("icon=punk&icon.punk.rider.spin_rpm={bad}"));
             assert!(project(&form).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn desktop_reapply_keeps_the_camel_case_design_speed_with_an_unavailable_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join("active.json");
+        let spin = "icon.punk.rider.spin_rpm";
+        let original: Project = serde_json::from_value(serde_json::json!({
+            "version": 1, "size": [800,600], "design": {"icon":{"punk":{"rider":{"spinRpm":7}}}},
+            "cables": { (spin): {"source":"gpu", "map":{"kind":"range","out":[2,24]}} }
+        }))
+        .unwrap();
+        save_project(&active, &original).unwrap();
+        let form = editor_form(&load(&active).unwrap());
+        assert_eq!(cfg::get(&form, spin), Some("7"));
+        save_project(&active, &project(&form).unwrap()).unwrap();
+        let resolved = bindings::resolve(&load(&active).unwrap(), &Samples::default()).unwrap();
+        assert_eq!(
+            resolved.cables[spin].reason,
+            Some(bindings::Fallback::Unavailable)
+        );
+        assert_eq!(resolved.scene["icon"]["punk"]["rider"]["spin_rpm"], 7);
     }
 
     #[test]

@@ -493,13 +493,20 @@ fn handle(
         values.next().is_none().then_some(value)
     };
     let forbidden = || Reply::new(403, "text/plain", "request refused".into());
-    if header("Host") != Some(host) {
+    // A browser omits the default HTTP port. Compare only to the bound
+    // listener (with or without that exact suffix), never a client-supplied origin.
+    let matches_listener =
+        |authority: &str| authority == host || host.strip_suffix(":80") == Some(authority);
+    if !header("Host").is_some_and(matches_listener) {
         return forbidden();
     }
     let cookie = header("Cookie").map(str::to_owned);
     let mut body = String::new();
     if request.method() == &Method::Post {
-        if header("Origin") != Some(format!("http://{host}").as_str()) {
+        if !header("Origin")
+            .and_then(|o| o.strip_prefix("http://"))
+            .is_some_and(matches_listener)
+        {
             return forbidden();
         }
         if request
@@ -556,30 +563,35 @@ mod tests {
 
     #[test]
     fn desktop_requests_require_the_session_host_origin_and_token() {
-        let host = "127.0.0.1:5173";
-        let origin = "http://127.0.0.1:5173";
         let token = format!("token={}", TOKEN.as_str()).leak();
-        for (h, o, body, status) in [
-            (host, origin, &*token, 200),
-            ("other.invalid", origin, token, 403),
-            (host, "http://other.invalid", token, 403),
-            (host, "", token, 403),
-            (host, origin, "", 403),
-            (host, origin, "token=wrong", 403),
+        for (listener, host, origin) in [
+            ("127.0.0.1:5173", "127.0.0.1:5173", "http://127.0.0.1:5173"),
+            ("127.0.0.1:80", "127.0.0.1", "http://127.0.0.1"),
         ] {
-            let mut r = tiny_http::TestRequest::new()
-                .with_method(Method::Post)
-                .with_path("/apply")
-                .with_body(body)
-                .with_header(Header::from_bytes("Host", h).unwrap());
-            if !o.is_empty() {
-                r = r.with_header(Header::from_bytes("Origin", o).unwrap());
-            }
-            // No config directory: even a regression cannot invoke a real plugin here.
-            let reply = handle(&mut r.into(), &mut Sampler::default(), host, None);
-            assert_eq!(reply.status, status);
-            if status == 200 {
-                assert!(reply.body.contains("Not saved: no config directory"));
+            for (h, o, body, status) in [
+                (host, origin, &*token, 200),
+                ("other.invalid", origin, token, 403),
+                (host, "http://other.invalid", token, 403),
+                (host, "http://127.0.0.1:8080", token, 403),
+                ("127.0.0.1:8080", origin, token, 403),
+                (host, "", token, 403),
+                (host, origin, "", 403),
+                (host, origin, "token=wrong", 403),
+            ] {
+                let mut r = tiny_http::TestRequest::new()
+                    .with_method(Method::Post)
+                    .with_path("/apply")
+                    .with_body(body)
+                    .with_header(Header::from_bytes("Host", h).unwrap());
+                if !o.is_empty() {
+                    r = r.with_header(Header::from_bytes("Origin", o).unwrap());
+                }
+                // No config directory: even a regression cannot invoke a real plugin here.
+                let reply = handle(&mut r.into(), &mut Sampler::default(), listener, None);
+                assert_eq!(reply.status, status);
+                if status == 200 {
+                    assert!(reply.body.contains("Not saved: no config directory"));
+                }
             }
         }
     }

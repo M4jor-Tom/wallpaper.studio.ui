@@ -102,11 +102,10 @@ The dock opens on Blueprint. Switching mood tabs shows that mood's controls
 without posting a preview or changing the scene. You can keep a Blueprint
 ground while choosing a Zine icon, for example. Seed and export are shared.
 
-There is no server-side state. Nothing is remembered between requests -- the
-form that arrives is the whole truth -- so a refresh is a reset to defaults.
-htmx is the only script on the page, and it is served from the binary rather
-than a CDN. The theme is the one thing that outlives a request, and it is a
-cookie.
+The form is the current draft. Previewing or exporting does not save it.
+Opening the editor with a fresh GET restores the last applied Design and cables,
+not unsaved edits or simulated readings. If nothing has been applied, the
+editor starts with defaults. The theme is stored separately in a cookie.
 
 ## The renderer
 
