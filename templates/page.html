@@ -70,7 +70,7 @@
               <input type="checkbox" id="{{ id }}" name="{{ name }}"{% if *checked %} checked{% endif %}>
               <label for="{{ id }}">{{ label }}</label>
             </div>
-            {% when Control::Color { id, name, label, swatch, full, follow } %}
+            {% when Control::Color { id, name, label, swatch, full, alpha, follow } %}
             {% if let Some(f) = follow %}
             <div class="row" data-field="{{ f.name }}">
               <input type="checkbox" id="{{ f.id }}" name="{{ f.name }}"{% if f.checked %} checked{% endif %}>
@@ -80,6 +80,7 @@
             <div class="row" data-field="{{ name }}">
               <label for="{{ id }}">{{ label }}</label>
               <input type="color" id="{{ id }}" name="{{ name }}" value="{{ swatch }}">
+              {% if let Some(a) = alpha %}<input type="hidden" name="{{ name }}.alpha" value="{{ a }}">{% endif %}
               <output for="{{ id }}">{{ full }}</output>
             </div>
             {% endmatch %}{% endfor %}

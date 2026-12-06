@@ -20,7 +20,6 @@ pub enum Field {
         label: &'static str,
         min: i64,
         max: i64,
-        step: i64,
         def: i64,
     },
     Enum {
@@ -63,10 +62,13 @@ impl Field {
         !matches!(self, Field::Choice { .. } | Field::Toggle { .. })
     }
 
-    /// The generator's matrix angle is a double even though its Design
-    /// control steps in whole degrees. All other number leaves are uint32.
+    /// The matrix angle is a double; all other numeric fields are uint32.
     pub fn integral(&self) -> bool {
         matches!(self, Field::Number { path, .. } if *path != "overlay.matrix.angle")
+    }
+
+    pub fn number_step(&self) -> &'static str {
+        if self.integral() { "1" } else { "any" }
     }
 
     pub fn path(&self) -> &'static str {
@@ -199,7 +201,6 @@ pub static FIELDS: &[Field] = &[
         label: "Seed",
         min: 0,
         max: 4294967295,
-        step: 1,
         def: 0,
     },
     Field::Choice {
@@ -261,7 +262,6 @@ pub static FIELDS: &[Field] = &[
         label: "Spin (turns a minute)",
         min: 0,
         max: 30,
-        step: 1,
         def: 8,
     },
     Field::Flag {
@@ -279,7 +279,6 @@ pub static FIELDS: &[Field] = &[
         label: "Beat (bpm)",
         min: 40,
         max: 200,
-        step: 1,
         def: 96,
     },
     Field::Flag {
@@ -311,7 +310,6 @@ pub static FIELDS: &[Field] = &[
         label: "Spin (turns a minute)",
         min: 0,
         max: 30,
-        step: 1,
         def: 8,
     },
     Field::Flag {
@@ -329,7 +327,6 @@ pub static FIELDS: &[Field] = &[
         label: "Beat (bpm)",
         min: 40,
         max: 200,
-        step: 1,
         def: 96,
     },
     Field::Flag {
@@ -365,7 +362,6 @@ pub static FIELDS: &[Field] = &[
         label: "Spin (turns a minute)",
         min: 0,
         max: 30,
-        step: 1,
         def: 8,
     },
     Field::Flag {
@@ -383,7 +379,6 @@ pub static FIELDS: &[Field] = &[
         label: "Beat (bpm)",
         min: 40,
         max: 200,
-        step: 1,
         def: 96,
     },
     Field::Flag {
@@ -418,7 +413,6 @@ pub static FIELDS: &[Field] = &[
         label: "Rain angle",
         min: 0,
         max: 360,
-        step: 1,
         def: 0,
     },
     Field::Color {

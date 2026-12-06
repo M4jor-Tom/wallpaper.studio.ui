@@ -2,7 +2,7 @@
 //! prints, so the template branches on a variant and never computes.
 
 use crate::bindings::Source;
-use crate::cfg::{Form, follow_key, get, with_alpha};
+use crate::cfg::{Form, follow_key, get, picker_alpha};
 use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use askama::Template;
 use bgsvg::mood::{MOODS, Mood};
@@ -136,7 +136,7 @@ pub enum Control {
         label: &'static str,
         min: i64,
         max: i64,
-        step: i64,
+        step: &'static str,
         value: String,
     },
     Seg {
@@ -156,6 +156,7 @@ pub enum Control {
         label: &'static str,
         swatch: String,
         full: String,
+        alpha: Option<String>,
         follow: Option<Follow>,
     },
 }
@@ -192,7 +193,6 @@ pub fn controls(form: Option<&Form>) -> Vec<Control> {
                 label,
                 min,
                 max,
-                step,
                 def,
             } => Control::Number {
                 id: id(path, None),
@@ -200,7 +200,7 @@ pub fn controls(form: Option<&Form>) -> Vec<Control> {
                 label,
                 min: *min,
                 max: *max,
-                step: *step,
+                step: field.number_step(),
                 value: value(path)
                     .map(str::to_string)
                     .unwrap_or_else(|| def.to_string()),
@@ -241,14 +241,15 @@ pub fn controls(form: Option<&Form>) -> Vec<Control> {
                 // the posted value is #rrggbb; the output shows the value the
                 // config will carry, from the function that builds it, so the
                 // two cannot disagree
-                let full = value(path)
-                    .map(|v| with_alpha(v, def))
-                    .unwrap_or_else(|| def.to_string());
+                let alpha = picker_alpha(form, path, def);
+                let swatch = value(path).unwrap_or(&def[..7]);
+                let full = format!("{swatch}{}", alpha.unwrap_or(""));
                 Control::Color {
                     id: id(path, None),
                     name: path,
                     label,
-                    swatch: full.chars().take(7).collect(),
+                    swatch: swatch.into(),
+                    alpha: alpha.map(str::to_owned),
                     full,
                     // checked on a first GET, else as posted: unchecked
                     // checkboxes are not sent
@@ -349,7 +350,7 @@ pub fn patch(f: &Form) -> Patch {
                 min,
                 max,
                 default,
-                step: if field.integral() { "1" } else { "any" },
+                step: field.number_step(),
             }
         })
         .collect();

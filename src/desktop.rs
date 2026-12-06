@@ -28,10 +28,15 @@ pub fn project(form: &Form) -> Result<Project, String> {
     for field in FIELDS {
         if let Field::Number { path, .. } = field
             && let Some(raw) = cfg::get(form, path).filter(|v| !v.is_empty())
-            && raw.parse::<u64>().is_err()
+            && cfg::parse_number(field, raw).is_none()
             && cfg::visible(field, form)
         {
-            return Err(format!("{path}: expected an unsigned whole number"));
+            let expected = if field.integral() {
+                "an unsigned whole number"
+            } else {
+                "a finite number"
+            };
+            return Err(format!("{path}: expected {expected}"));
         }
     }
     Ok(Project {
@@ -109,12 +114,20 @@ pub fn editor_form(p: &Project) -> Form {
             Field::Flag { .. } => node
                 .filter(|v| v.as_bool() == Some(true))
                 .map(|_| "on".into()),
-            Field::Color { follow, .. } => {
-                if node.is_none() && follow.is_some() {
+            Field::Color { follow, def, .. } => {
+                let color = node
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty());
+                if color.is_none() && follow.is_some() {
                     form.push((cfg::follow_key(path), "on".into()));
                 }
-                node.and_then(|v| v.as_str())
-                    .map(|v| v.chars().take(7).collect())
+                if def.len() == 9
+                    && let Some(suffix) = color.and_then(|v| v.get(7..))
+                {
+                    form.push((format!("{path}.alpha"), suffix.into()));
+                }
+                color.map(|v| v.chars().take(7).collect())
             }
             Field::Enum { .. } => node.and_then(|v| v.as_str()).map(str::to_owned),
             Field::Number { .. } => node.map(ToString::to_string),
@@ -190,6 +203,23 @@ mod tests {
             Some(bindings::Fallback::Unavailable)
         );
         assert_eq!(resolved.scene["icon"]["punk"]["rider"]["spin_rpm"], 7);
+    }
+
+    #[test]
+    fn desktop_reopens_matrix_angle_and_color_without_changing_the_render() {
+        let mut p = project(&cfg::parse("overlay.matrix=on")).unwrap();
+        for color in ["#80000040", "#800000"] {
+            p.design["overlay"]["matrix"] = serde_json::json!({"angle":11.25, "color":color});
+            let form = editor_form(&p);
+            let matrix = &cfg::build(&form)["overlay"]["matrix"];
+            assert_eq!(matrix["color"], color);
+            assert_eq!(matrix["angle"], 11.25);
+            assert_eq!(
+                crate::render(&form).unwrap(),
+                bgsvg::render_to_string(&p.design.to_string(), p.size[0], p.size[1]).unwrap()
+            );
+            assert_eq!(project(&form).unwrap().design, p.design);
+        }
     }
 
     #[test]

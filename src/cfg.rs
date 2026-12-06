@@ -62,20 +62,23 @@ pub fn visible(field: &Field, form: &Form) -> bool {
     gates(field).iter().all(|g| holds(g, form))
 }
 
-/// The colour a `#rrggbb` picker value stands for. The picker cannot express
-/// alpha, so the schema default's suffix is appended -- and both readers of
-/// that rule call this one: `build()` decides what the renderer receives,
-/// `page.rs` what the `<output>` beside the picker claims it received. Two
-/// spellings of the rule would let the `<output>` lie.
-///
-/// form.ts kept whatever alpha the *config* carried, because a pasted JSON
-/// could set one; with no JSON pane the schema default is the only alpha there
-/// is.
-/// ponytail: schema alpha only, revisit if a config ever arrives by another
-/// route than these controls.
-pub fn with_alpha(swatch: &str, def: &str) -> String {
-    let alpha = if def.len() == 9 { &def[7..] } else { "" };
-    format!("{swatch}{alpha}")
+/// Native RGB pickers can't carry opacity. For RGBA fields keep a separate
+/// suffix (including an empty one for opaque RGB); only new drafts default it.
+pub fn picker_alpha<'a>(form: Option<&'a Form>, path: &str, def: &'a str) -> Option<&'a str> {
+    (def.len() == 9).then(|| {
+        form.and_then(|f| get(f, &format!("{path}.alpha")))
+            .unwrap_or(&def[7..])
+    })
+}
+
+pub fn parse_number(field: &Field, raw: &str) -> Option<serde_json::Number> {
+    if let Ok(n) = raw.parse::<u64>() {
+        return Some(n.into());
+    }
+    if field.integral() {
+        return None;
+    }
+    serde_json::Number::from_f64(raw.parse().ok()?)
 }
 
 // Protobuf JSON accepts both the schema name and lowerCamelCase. Use the
@@ -131,7 +134,7 @@ pub fn build(form: &Form) -> Value {
             // An emptied number input posts "". Storing it would serialise as
             // null, which the renderer rejects; absent is what "no value" means.
             Field::Number { path, .. } => {
-                if let Some(n) = get(form, path).and_then(|v| v.parse::<u64>().ok()) {
+                if let Some(n) = get(form, path).and_then(|raw| parse_number(field, raw)) {
                     set(&mut cfg, path, json!(n));
                 }
             }
@@ -158,7 +161,8 @@ pub fn build(form: &Form) -> Value {
             }
             Field::Color { path, def, .. } => {
                 if let Some(v) = get(form, path) {
-                    set(&mut cfg, path, json!(with_alpha(v, def)));
+                    let alpha = picker_alpha(Some(form), path, def).unwrap_or("");
+                    set(&mut cfg, path, json!(format!("{v}{alpha}")));
                 }
             }
         }
