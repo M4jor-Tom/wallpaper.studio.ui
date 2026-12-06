@@ -55,18 +55,6 @@ local function changeUnit(verb, callback)
     end
 end
 
-local function inspect(target, callback)
-    local ticket = generation
-    local ok = noctalia.runAsync({"systemctl", "--user", "is-active", target}, function(r)
-        if ticket == generation then callback(r) end
-    end)
-    if not ok then
-        release()
-        report("Could not inspect " .. target)
-    end
-    return ok
-end
-
 local function stop()
     generation = generation + 1 -- also invalidate an old watchdog/adoption probe
     adopting = false
@@ -74,6 +62,29 @@ local function stop()
     changeUnit("stop", function(r)
         if r.exitCode ~= 0 then report("Stop failed: " .. r.stderr) end
     end)
+end
+
+-- Only deliver confirmed states. A missing competitor is safe; an
+-- uninspectable manager (including a probe that never ran) is not.
+local function inspect(target, callback)
+    local ticket = generation
+    if not noctalia.runAsync({"systemctl", "--user", "is-active", target}, function(r)
+        if ticket ~= generation then return end
+        local state = r.stdout:match("^%s*(%S+)%s*$")
+        local ended = state == "inactive" or state == "failed"
+        local idleCompetitor = target ~= unit and (ended or state == "unknown")
+        if (r.exitCode == 0 and state == "active")
+            or (r.exitCode == 3 and (ended or state == "activating"))
+            or (idleCompetitor and (r.exitCode == 3 or r.exitCode == 4)) then
+            callback(state)
+        else
+            stop()
+            report("Cannot confirm state of " .. target .. ": " .. (state or r.stderr))
+        end
+    end) then
+        stop()
+        report("Could not inspect " .. target)
+    end
 end
 
 local function whenAvailable(action)
@@ -84,18 +95,14 @@ local function whenAvailable(action)
             return
         end
     end
-    local inspecting = inspect("wl-svg-bg.service", function(old)
-        -- Unknown unit is inactive; a failed bus connection is NOT inactive.
-        local state = old.stdout:match("^%s*(%S+)%s*$")
-        local idle = state == "inactive" or state == "failed" or state == "unknown"
-        if not idle or (old.exitCode ~= 3 and old.exitCode ~= 4) then
+    inspect("wl-svg-bg.service", function(state)
+        if state == "active" or state == "activating" then
             stop()
-            report("Cannot take over: wl-svg-bg.service is " .. (state or old.stderr))
+            report("Cannot take over: wl-svg-bg.service is " .. state)
             return
         end
         action()
     end)
-    if not inspecting then stop() end
 end
 
 function onOutputsChanged()
@@ -104,6 +111,7 @@ function onOutputsChanged()
 end
 
 local function apply()
+    active = false -- no new claims until this start completes
     generation = generation + 1
     adopting = false
     local dir = noctalia.getenv("XDG_CONFIG_HOME") or ""
@@ -134,45 +142,38 @@ function onIpc(event)
     end
 end
 
--- A reload can interrupt the wait for Type=notify readiness. Do not claim
--- outputs in "activating", and do not mistake it for a stopped service.
-local function adopt()
-    local pending = intent and noctalia.readFile(intent)
-    if pending == "stop" then stop(); return end
-    inspect(unit, function(r)
-        local state = r.stdout:match("%S+")
-        if state == "activating" then
-            adopting = true
-            return
-        end
-        if r.exitCode == 0 or (not adopting and state == "inactive" and pending == "start") then
-            -- Also covers a start worker that hasn't reached the manager yet.
-            apply()
-        else
-            if adopting or (state == "failed" and pending == "start") then
-                stop()
-                report("Playback did not become ready. Check journalctl --user -u " .. unit)
-            elseif next(owned) then
-                release()
+local function reconcile()
+    inspect(unit, function(state)
+        if state == "active" then
+            if active then onOutputsChanged() else apply() end
+        elseif state == "activating" then
+            release()
+            adopting = true -- poll until ready; never claim during startup
+        else -- confirmed inactive or failed
+            if active or adopting then
+                report("Playback ended. Check journalctl --user -u " .. unit)
             end
+            generation = generation + 1 -- discard any older in-flight observations
+            adopting = false
+            release()
         end
-        adopting = false
     end)
 end
-adopt()
+
+-- A worker may still be queued behind the opposite operation. Replay the
+-- unacknowledged intent under the same lock, not the manager's interim state.
+local pending = intent and noctalia.readFile(intent)
+if pending == "start" then
+    apply()
+elseif pending == "stop" then
+    stop()
+else
+    reconcile()
+end
 
 noctalia.setUpdateInterval(5000)
 function update()
-    if adopting then adopt(); return end
-    if not active then return end
-    whenAvailable(function()
-        inspect(unit, function(r)
-            if r.exitCode ~= 0 then
-                release()
-                report("Playback ended. Check journalctl --user -u " .. unit)
-            end
-        end)
-    end)
+    if active or adopting then reconcile() end
 end
 
 function onExit(_, reason)
