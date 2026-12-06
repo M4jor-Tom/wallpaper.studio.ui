@@ -80,11 +80,10 @@ fn render(form: &Form) -> Result<String, String> {
     bgsvg::render_to_string(&cfg::build(form).to_string(), w, h).map_err(|e| e.to_string())
 }
 
-/// The page, from a form that may not exist yet. `error` is "" when there is
-/// nothing to say, which is what hides the banner.
-fn page(form: Option<&Form>, theme: &'static str, error: String) -> Reply {
+/// The page, optionally carrying a failed export independently of the preview.
+fn page(form: Option<&Form>, theme: &'static str, export_error: String) -> Reply {
     Reply::html(
-        view(form, theme, error)
+        view(form, theme, export_error)
             .render()
             .expect("the page template renders"),
     )
@@ -92,14 +91,14 @@ fn page(form: Option<&Form>, theme: &'static str, error: String) -> Reply {
 
 /// `page`'s view model, for the one reply that adds to it: a download says
 /// where it was saved.
-fn view(form: Option<&Form>, theme: &'static str, error: String) -> Page {
+fn view(form: Option<&Form>, theme: &'static str, export_error: String) -> Page {
     let owned = Form::new();
     let f = form.unwrap_or(&owned);
     let (svg, error) = match render(f) {
-        Ok(svg) => (svg, error),
+        Ok(svg) => (svg, String::new()),
         // the page cannot be blank, so an unrenderable config still gets a
         // document -- with the reason in the banner
-        Err(e) => (String::new(), if error.is_empty() { e } else { error }),
+        Err(e) => (String::new(), e),
     };
     Page {
         patch: page::patch(f),
@@ -111,6 +110,7 @@ fn view(form: Option<&Form>, theme: &'static str, error: String) -> Page {
             .to_string(),
         res_custom: cfg::get(f, "res-custom").unwrap_or("").to_string(),
         error,
+        export_error,
         saved: String::new(),
         svg,
         style: page::style(),
@@ -330,7 +330,8 @@ fn download(form: &Form, theme: &'static str, dir: Option<PathBuf>) -> Reply {
         }
         // whatever failed, the page carries the reason -- this used to throw
         // into the console and look like a dead button
-        _ => return page(Some(form), theme, String::new()),
+        (Err(e), _) => return page(Some(form), theme, e),
+        (_, Err(e)) => return page(Some(form), theme, e.to_string()),
     };
     let saved = render(form).and_then(|svg| {
         let dir = dir.ok_or("nowhere to save: neither XDG_DOWNLOAD_DIR nor HOME is set")?;
@@ -873,13 +874,22 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_save_reaches_the_banner() {
+    fn patch_save_failure_is_separate_from_preview_errors() {
         // a file where the directory should be
         let dir = scratch("blocked");
         std::fs::write(&dir, "").unwrap();
-        let r = download(&cfg::parse(DEFAULTS), "", Some(dir.clone()));
-        assert!(r.body.contains("could not save"), "{}", r.body);
-        assert!(!r.body.contains("id=\"error\" role=\"alert\" hidden"));
+        let form = cfg::parse(&format!("{DEFAULTS}&view=patch"));
+        let r = download(&form, "", Some(dir.clone()));
+        assert!(
+            r.body
+                .contains("id=\"export-error\" role=\"alert\">could not save")
+        );
+        assert!(r.body.contains("id=\"error\" role=\"alert\" hidden"));
+        assert!(
+            !preview(&form, &mut Sampler::default())
+                .body
+                .contains("export-error")
+        );
         std::fs::remove_file(&dir).unwrap();
     }
 

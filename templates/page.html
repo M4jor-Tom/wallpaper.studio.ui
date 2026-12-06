@@ -32,6 +32,7 @@
       </header>
       <main>
         <form id="cfg" method="post">
+          {% if !export_error.is_empty() %}<p id="export-error" role="alert">{{ export_error }}</p>{% endif %}
           <p id="error" role="alert"{% if error.is_empty() %} hidden{% endif %}>{{ error }}</p>
           <fieldset class="seg" id="views"><legend>Workspace</legend><div class="seg-track">
             <input id="design-view" type="radio" name="view" value="design"{% if !patch.open %} checked{% endif %}><label for="design-view">Design</label>

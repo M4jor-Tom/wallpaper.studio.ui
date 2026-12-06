@@ -386,6 +386,7 @@ pub struct Page {
     pub res_custom: String,
     /// "" means the banner is hidden
     pub error: String,
+    pub export_error: String,
     /// where a download was just saved; "" means it says nothing
     pub saved: String,
     pub svg: String,
@@ -562,6 +563,7 @@ mod tests {
             res: "1080p".into(),
             res_custom: String::new(),
             error: String::new(),
+            export_error: String::new(),
             saved: String::new(),
             svg: svg.into(),
             style: style(),

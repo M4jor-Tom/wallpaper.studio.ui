@@ -151,8 +151,9 @@ document.addEventListener('DOMContentLoaded', () => {
   selectCable(); simControls();
   if ($('patch-view').checked) refresh();
   // #stage is also the htmx request owner for user edits. Don't queue polls
-  // behind slow renders, or continue sampling in Design or a background tab.
+  // behind slow renders. Simulated readings refresh only in response to edits.
   setInterval(() => {
-    if ($('patch-view').checked && !document.hidden && !stage.classList.contains('htmx-request')) refresh();
+    if ($('patch-view').checked && $('mode').value === 'live' &&
+        !document.hidden && !stage.classList.contains('htmx-request')) refresh();
   }, 1000);
 });
