@@ -71,14 +71,38 @@ pub fn picker_alpha<'a>(form: Option<&'a Form>, path: &str, def: &'a str) -> Opt
     })
 }
 
-pub fn parse_number(field: &Field, raw: &str) -> Option<serde_json::Number> {
-    if let Ok(n) = raw.parse::<u64>() {
-        return Some(n.into());
+fn parse_number(field: &Field, raw: &str) -> Result<serde_json::Number, String> {
+    let Field::Number { path, min, max, .. } = field else {
+        unreachable!("only number controls use the number parser")
+    };
+    let n: f64 = raw
+        .parse()
+        .map_err(|_| format!("{path}: expected a number"))?;
+    if !(*min as f64..=*max as f64).contains(&n) {
+        return Err(format!("{path}: expected {min}–{max}"));
+    }
+    if let Ok(integer) = raw.parse::<u64>() {
+        return Ok(integer.into());
     }
     if field.integral() {
-        return None;
+        // f64 alone would round e.g. 3.0000000000000001 to 3. Check that
+        // shifting the decimal point leaves only zeroes to its right.
+        let (mantissa, exponent) = raw.split_once(['e', 'E']).unwrap_or((raw, "0"));
+        let places = mantissa.split_once('.').map_or(0, |(_, frac)| frac.len());
+        let digits = mantissa.trim_start_matches(['+', '-']).replace('.', "");
+        let significant = digits.trim_end_matches('0');
+        let zeroes = digits.len() - significant.len();
+        if !significant.is_empty()
+            && !exponent
+                .parse::<i64>()
+                .is_ok_and(|e| e >= places as i64 - zeroes as i64)
+        {
+            return Err(format!("{path}: expected a whole number"));
+        }
+        // Integral fields are bounded to at most u32::MAX, exactly representable.
+        return Ok((n as u64).into());
     }
-    serde_json::Number::from_f64(raw.parse().ok()?)
+    Ok(serde_json::Number::from_f64(n).expect("bounded finite number"))
 }
 
 // Protobuf JSON accepts both the schema name and lowerCamelCase. Use the
@@ -124,7 +148,7 @@ pub(crate) fn set(cfg: &mut Value, path: &str, value: Value) {
     node[key.as_ref()] = value;
 }
 
-pub fn build(form: &Form) -> Value {
+pub fn build(form: &Form) -> Result<Value, String> {
     let mut cfg = json!({});
     for field in FIELDS {
         if !visible(field, form) {
@@ -134,8 +158,8 @@ pub fn build(form: &Form) -> Value {
             // An emptied number input posts "". Storing it would serialise as
             // null, which the renderer rejects; absent is what "no value" means.
             Field::Number { path, .. } => {
-                if let Some(n) = get(form, path).and_then(|raw| parse_number(field, raw)) {
-                    set(&mut cfg, path, json!(n));
+                if let Some(raw) = get(form, path).filter(|v| !v.is_empty()) {
+                    set(&mut cfg, path, parse_number(field, raw)?.into());
                 }
             }
             Field::Enum { path, .. } => {
@@ -167,13 +191,17 @@ pub fn build(form: &Form) -> Value {
             }
         }
     }
-    cfg
+    Ok(cfg)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn build(form: &Form) -> Value {
+        super::build(form).unwrap()
+    }
 
     fn form(pairs: &[(&str, &str)]) -> Form {
         pairs

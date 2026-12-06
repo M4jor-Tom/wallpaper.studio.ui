@@ -24,25 +24,9 @@ pub fn active_path() -> Option<PathBuf> {
 
 pub fn project(form: &Form) -> Result<Project, String> {
     let (w, h) = crate::resolve(form)?;
-    // Blank means generator default. A malformed fixed value is not blank:
-    // don't silently discard it when turning a draft into an applied scene.
-    for field in FIELDS {
-        if let Field::Number { path, .. } = field
-            && let Some(raw) = cfg::get(form, path).filter(|v| !v.is_empty())
-            && cfg::parse_number(field, raw).is_none()
-            && cfg::visible(field, form)
-        {
-            let expected = if field.integral() {
-                "an unsigned whole number"
-            } else {
-                "a finite number"
-            };
-            return Err(format!("{path}: expected {expected}"));
-        }
-    }
     Ok(Project {
         version: 1,
-        design: cfg::build(form),
+        design: cfg::build(form)?,
         size: [w, h],
         cables: serde_json::from_str(cfg::get(form, "cables").unwrap_or("{}"))
             .map_err(|e| format!("Cables: {e}"))?,
@@ -191,10 +175,34 @@ mod tests {
     use tiny_http::Method;
 
     #[test]
-    fn desktop_invalid_number_is_not_an_omitted_design_value() {
-        for bad in ["-1", "3.5", "not-a-number"] {
-            let form = cfg::parse(&format!("icon=punk&icon.punk.rider.spin_rpm={bad}"));
-            assert!(project(&form).is_err(), "{bad}");
+    fn desktop_integral_input_accepts_exponents_but_never_rounds_or_clamps() {
+        let active = tempfile::tempdir().unwrap();
+        let path = active.path().join("active.json");
+        let spin = "icon.punk.rider.spin_rpm";
+        let form = |rpm| cfg::parse(&format!("icon=punk&{spin}={rpm}"));
+        let apply = |rpm| save_project(&path, &project(&form(rpm))?);
+        apply("1e1").unwrap();
+        let saved = load(&path).unwrap();
+        assert_eq!(
+            cfg::at_path(&saved.design, spin).unwrap().as_u64(),
+            Some(10)
+        );
+        assert_eq!(cfg::get(&editor_form(&saved).unwrap(), spin), Some("10"));
+        let good = fs::read(&path).unwrap();
+        for raw in ["10.0", "100e-1", "0.1e2"] {
+            assert_eq!(project(&form(raw)).unwrap().design, saved.design);
+        }
+        for bad in [
+            "-1",
+            "3.5",
+            "3.0000000000000001",
+            "1e-999",
+            "3.1e1",
+            "not-a-number",
+        ] {
+            assert!(apply(bad).is_err(), "{bad}");
+            assert!(crate::render(&form(bad)).is_err(), "{bad}");
+            assert_eq!(fs::read(&path).unwrap(), good);
         }
     }
 
@@ -226,7 +234,7 @@ mod tests {
         for color in ["#80000040", "#800000"] {
             p.design["overlay"]["matrix"] = serde_json::json!({"angle":11.25, "color":color});
             let form = editor_form(&p).unwrap();
-            let matrix = &cfg::build(&form)["overlay"]["matrix"];
+            let matrix = &cfg::build(&form).unwrap()["overlay"]["matrix"];
             assert_eq!(matrix["color"], color);
             assert_eq!(matrix["angle"], 11.25);
             assert_eq!(

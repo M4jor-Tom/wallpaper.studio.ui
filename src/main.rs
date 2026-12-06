@@ -91,7 +91,7 @@ fn resolve(form: &Form) -> Result<(u32, u32), String> {
 
 fn render(form: &Form) -> Result<String, String> {
     let (w, h) = resolve(form)?;
-    bgsvg::render_to_string(&cfg::build(form).to_string(), w, h).map_err(|e| e.to_string())
+    bgsvg::render_to_string(&cfg::build(form)?.to_string(), w, h).map_err(|e| e.to_string())
 }
 
 /// The page, optionally carrying a failed export independently of the preview.
@@ -333,7 +333,10 @@ fn save(dir: &Path, name: &str, svg: &str) -> std::io::Result<PathBuf> {
 /// so a download lands beside CLI output with a matching name and cannot drift
 /// from it.
 fn download(form: &Form, theme: &'static str, dir: Option<PathBuf>) -> Reply {
-    let json = cfg::build(form).to_string();
+    let json = match cfg::build(form) {
+        Ok(design) => design.to_string(),
+        Err(e) => return page(Some(form), theme, e),
+    };
     let name = match (resolve(form), bgsvg::load(&json)) {
         (Ok((w, h)), Ok((_, scene))) => {
             format!("{}-{}-{w}x{h}.svg", scene.prefix(), scene.slug())
