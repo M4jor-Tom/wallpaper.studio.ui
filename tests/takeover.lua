@@ -2,6 +2,7 @@
 local unit = "wallpaper-studio-bind.service"
 local outputs, enabled, calls, errors, yielded = {}, {}, {}, {}, {}
 local project, running, old, startOK = false, false, 'inactive', true
+local claims, stopOK = 0, true
 local pending, unitState
 local state, wanted = {}, nil
 noctalia = {
@@ -20,7 +21,10 @@ noctalia = {
     getenv = function(_) return '/config' end,
     fileExists = function(p) assert(p == '/config/wallpaper.studio.bind/active.json'); return project end,
     notifyError = function(_, msg) table.insert(errors, msg) end,
-    setWallpaperEnabled = function(n, on) yielded[n] = not on or nil end,
+    setWallpaperEnabled = function(n, on)
+        if not on then claims = claims + 1 end
+        yielded[n] = not on or nil
+    end,
     setUpdateInterval = function(_) end,
     runAsync = function(argv, callback)
         local action, service
@@ -50,7 +54,7 @@ noctalia = {
             running = startOK; status = startOK and 0 or 1
         elseif action == 'stop' then
             if callback then assert(not next(yielded)) end -- live Stop releases first
-            running = false
+            if stopOK then running = false else status = 1 end
         else error(action) end
         if callback then
             callback({exitCode=status, stdout=out, stderr='test diagnostic'})
@@ -76,7 +80,19 @@ outputs = {{name='DP-1'}}; onOutputsChanged(); assert(not yielded['DP-1'])
 outputs = {{name='HDMI-A-1'}}; onOutputsChanged(); assert(not next(yielded))
 pending = true; onIpc('apply'); onIpc('stop'); assert(not next(yielded)); pending()
 assert(not running and not next(yielded), 'Stop lost to delayed start operation')
-pending = nil; onIpc('apply'); assert(yielded['HDMI-A-1'])
+-- The old renderer can start between preflight and READY=1.
+local before = claims
+pending = true; onIpc('apply'); old = 'active'; pending(); pending = nil
+assert(claims == before and not running and calls[#calls] == 'stop '..unit,
+       'readiness conflict must stop only bind without yielding')
+old = 'inactive'; onIpc('apply'); assert(yielded['HDMI-A-1'])
+
+-- A stop that released outputs but did not stop the unit must survive VM reload.
+stopOK = false; onIpc('stop'); assert(running and not next(yielded))
+stopOK = true; before = claims; dofile('service.luau')
+assert(not running and not wanted and claims == before and calls[#calls] == 'stop '..unit,
+       'reload must retry failed Stop, not adopt the still-running unit')
+onIpc('apply'); assert(yielded['HDMI-A-1'])
 running = false; update(); assert(not next(yielded))
 -- A fresh VM saw Type=notify starting, not ready. Follow it through both outcomes.
 unitState = 'activating'; dofile('service.luau'); assert(not next(yielded))

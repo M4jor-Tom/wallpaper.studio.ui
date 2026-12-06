@@ -21,7 +21,7 @@ local function report(message)
     noctalia.notifyError("Reactive wallpaper", message)
 end
 
-function onOutputsChanged()
+local function claimOutputs()
     if active then
         for _, output in ipairs(noctalia.outputs()) do
             if not owned[output.name] then
@@ -45,7 +45,7 @@ local function changeUnit(verb, callback)
     local ticket = generation
     local done = callback and function(r)
         if ticket == generation then
-            noctalia.removeFile(intent)
+            if r.exitCode == 0 then noctalia.removeFile(intent) end
             callback(r)
         end
     end
@@ -57,12 +57,14 @@ end
 
 local function inspect(target, callback)
     local ticket = generation
-    if not noctalia.runAsync({"systemctl", "--user", "is-active", target}, function(r)
+    local ok = noctalia.runAsync({"systemctl", "--user", "is-active", target}, function(r)
         if ticket == generation then callback(r) end
-    end) then
+    end)
+    if not ok then
         release()
         report("Could not inspect " .. target)
     end
+    return ok
 end
 
 local function stop()
@@ -82,7 +84,7 @@ local function whenAvailable(action)
             return
         end
     end
-    inspect("wl-svg-bg.service", function(old)
+    local inspecting = inspect("wl-svg-bg.service", function(old)
         -- Unknown unit is inactive; a failed bus connection is NOT inactive.
         local state = old.stdout:match("^%s*(%S+)%s*$")
         local idle = state == "inactive" or state == "failed" or state == "unknown"
@@ -93,6 +95,12 @@ local function whenAvailable(action)
         end
         action()
     end)
+    if not inspecting then stop() end
+end
+
+function onOutputsChanged()
+    -- Readiness and hotplug can both arrive long after Apply's preflight.
+    if active then whenAvailable(claimOutputs) end
 end
 
 local function apply()
