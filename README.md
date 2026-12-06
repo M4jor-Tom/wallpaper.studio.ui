@@ -182,9 +182,10 @@ The ordinary editor and SVG export do not depend on this package.
    ```
 
    Stop restores Noctalia's native wallpaper (if enabled) and stops the unit,
-   including when every output is asleep. The project remains saved. Use the
-   same command ending in `apply` to resume. A shell reload adopts a running
-   unit; it does not restart a stopped one. Disable/uninstall request unit
+   including when every output is asleep. Outputs are released immediately; if
+   startup is in flight, unit teardown follows it. The project remains saved.
+   Use the same command ending in `apply` to resume. A shell reload waits for
+   pending startup to finish before claiming outputs; a stopped unit stays stopped. Disable/uninstall request unit
    teardown, but the host discards wallpaper effects from `onExit`; neither is
    a substitute for Stop. If already disabled with outputs yielded, restarting
    Noctalia clears its runtime ownership set.

@@ -4,6 +4,9 @@ local unit = "wallpaper-studio-bind.service"
 local owned = noctalia.state.get("ownedConnectors") or {}
 local active = false
 local generation = 0
+local adopting = false
+local runtime = noctalia.getenv("XDG_RUNTIME_DIR")
+local intent = runtime and runtime:sub(1, 1) == "/" and runtime .. "/wallpaper-studio-bind.intent"
 
 local function release()
     active = false
@@ -30,20 +33,43 @@ function onOutputsChanged()
     end
 end
 
-local function ctl(verb, target, callback)
-    local ticket = generation
-    local ok = noctalia.runAsync({"systemctl", "--user", verb, target}, function(r)
-        if ticket == generation then callback(r) end
-    end, 45000)
-    if not ok then
+-- Record the requested mutation *before* scheduling its worker. unit-command
+-- orders manager operations under a per-user lock, including across VM reloads.
+local function changeUnit(verb, callback)
+    if not intent or not noctalia.writeFile(intent, verb) then
         release()
-        report("Could not run systemctl --user " .. verb .. " " .. target)
+        report("Could not record playback " .. verb .. " under XDG_RUNTIME_DIR")
+        return
+    end
+    local argv = {noctalia.pluginDir() .. "/unit-command", intent, verb}
+    local ticket = generation
+    local done = callback and function(r)
+        if ticket == generation then
+            noctalia.removeFile(intent)
+            callback(r)
+        end
+    end
+    if not noctalia.runAsync(argv, done, 45000) then
+        release()
+        report("Could not run playback " .. verb)
+    end
+end
+
+local function inspect(target, callback)
+    local ticket = generation
+    if not noctalia.runAsync({"systemctl", "--user", "is-active", target}, function(r)
+        if ticket == generation then callback(r) end
+    end) then
+        release()
+        report("Could not inspect " .. target)
     end
 end
 
 local function stop()
+    generation = generation + 1 -- also invalidate an old watchdog/adoption probe
+    adopting = false
     release() -- also release connectors that have since gone to sleep
-    ctl("stop", unit, function(r)
+    changeUnit("stop", function(r)
         if r.exitCode ~= 0 then report("Stop failed: " .. r.stderr) end
     end)
 end
@@ -56,7 +82,7 @@ local function whenAvailable(action)
             return
         end
     end
-    ctl("is-active", "wl-svg-bg.service", function(old)
+    inspect("wl-svg-bg.service", function(old)
         -- Unknown unit is inactive; a failed bus connection is NOT inactive.
         local state = old.stdout:match("^%s*(%S+)%s*$")
         local idle = state == "inactive" or state == "failed" or state == "unknown"
@@ -70,6 +96,8 @@ local function whenAvailable(action)
 end
 
 local function apply()
+    generation = generation + 1
+    adopting = false
     local dir = noctalia.getenv("XDG_CONFIG_HOME") or ""
     if dir:sub(1, 1) ~= "/" then dir = noctalia.expandPath("~/.config") end
     if not noctalia.fileExists(dir .. "/wallpaper.studio.bind/active.json") then
@@ -78,7 +106,7 @@ local function apply()
         return
     end
     whenAvailable(function()
-        ctl("start", unit, function(r)
+        changeUnit("start", function(r)
             if r.exitCode ~= 0 then
                 stop()
                 report("Start failed: " .. r.stderr)
@@ -91,22 +119,46 @@ local function apply()
 end
 
 function onIpc(event)
-    if event == "apply" or event == "stop" then
-        generation = generation + 1 -- a late start callback must not reclaim after Stop
-        if event == "apply" then apply() else stop() end
+    if event == "apply" then
+        apply()
+    elseif event == "stop" then
+        stop()
     end
 end
 
--- Adopt a running unit after shell reload. A stopped one stays stopped.
-ctl("is-active", unit, function(r)
-    if r.exitCode == 0 then apply() elseif next(owned) then release() end
-end)
+-- A reload can interrupt the wait for Type=notify readiness. Do not claim
+-- outputs in "activating", and do not mistake it for a stopped service.
+local function adopt()
+    local pending = intent and noctalia.readFile(intent)
+    if pending == "stop" then stop(); return end
+    inspect(unit, function(r)
+        local state = r.stdout:match("%S+")
+        if state == "activating" then
+            adopting = true
+            return
+        end
+        if r.exitCode == 0 or (not adopting and state == "inactive" and pending == "start") then
+            -- Also covers a start worker that hasn't reached the manager yet.
+            apply()
+        else
+            if adopting or (state == "failed" and pending == "start") then
+                stop()
+                report("Playback did not become ready. Check journalctl --user -u " .. unit)
+            elseif next(owned) then
+                release()
+            end
+        end
+        adopting = false
+    end)
+end
+adopt()
 
 noctalia.setUpdateInterval(5000)
 function update()
+    if adopting then adopt(); return end
     if not active then return end
     whenAvailable(function()
-        ctl("is-active", unit, function(r)
+        inspect(unit, function(r)
             if r.exitCode ~= 0 then
                 release()
                 report("Playback ended. Check journalctl --user -u " .. unit)
@@ -118,6 +170,6 @@ end
 function onExit(_, reason)
     if reason == "disable" or reason == "uninstall" then
         -- Host discards queued wallpaper effects here. Use live Stop FIRST.
-        noctalia.runAsync({"systemctl", "--user", "stop", unit})
+        changeUnit("stop")
     end
 end

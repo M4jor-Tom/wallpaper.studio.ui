@@ -1,5 +1,5 @@
 { stdenvNoCC, python3, glib, gtk4, gtk4-layer-shell, webkitgtk_6_0, wrapGAppsHook4,
-  gobject-introspection, lua, server }:
+  gobject-introspection, lua, bash, util-linux, server }:
 let
   py = python3.withPackages (p: [ p.pygobject3 p.pycairo ]);
 in stdenvNoCC.mkDerivation {
@@ -16,6 +16,10 @@ in stdenvNoCC.mkDerivation {
     install -Dm755 ${./surface.py} "$bin"
     install -Dm644 ${../assets/playback.js} "$js"
     install -Dm644 -t "$plugin" ${./plugin}/{plugin.toml,service.luau}
+    install -m755 ${./plugin/unit-command} "$plugin/unit-command"
+    substituteInPlace "$plugin/unit-command" \
+      --replace-fail '/usr/bin/env bash' '${bash}/bin/bash' \
+      --replace-fail 'flock 9' '${util-linux}/bin/flock 9'
     substituteInPlace "$bin" \
       --replace-fail '/usr/bin/env python3' '${py}/bin/python3' \
       --replace-fail 'libgtk4-layer-shell.so.0' '${gtk4-layer-shell}/lib/libgtk4-layer-shell.so.0' \
@@ -31,6 +35,7 @@ in stdenvNoCC.mkDerivation {
     cd $out/share/noctalia/plugins/wallpaper.studio.bind
     ${py}/bin/python3 -c 'import tomllib; m=tomllib.load(open("plugin.toml","rb")); assert m["id"]=="theta/wallpaper.studio.bind" and m["service"]==[{"id":"takeover","entry":"service.luau"}]'
     ${lua}/bin/lua ${../tests/takeover.lua}
+    PATH=${util-linux}/bin:$PATH ${bash}/bin/bash ${../tests/unit-command.sh} "$PWD/unit-command"
   '';
   meta.mainProgram = "wallpaper-studio-bind";
 }
