@@ -1,0 +1,11 @@
+id = "theta/wallpaper.studio.bind"
+name = "Reactive wallpaper"
+version = "0.1.0"
+author = "theta"
+description = "Play the applied wallpaper.studio scene and its sensor bindings."
+plugin_api = 26
+icon = "image"
+
+[[service]]
+id = "takeover"
+entry = "service.luau"

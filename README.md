@@ -153,3 +153,52 @@ row. It used to be
 `bun run drift`, a separate command nobody remembered to run. `nix flake check`
 realises the same package, so it too compiles the server and runs the tests
 rather than only evaluating the flake.
+
+## Optional Linux playback: wallpaper.studio.bind
+
+Requires a Wayland compositor with layer-shell, Noctalia's Luau service API
+(tested on 5.5.0), and a systemd user manager with the session's Wayland/XDG
+environment. Alongside Noctalia's Home Manager module, import
+`inputs.wallpaper-studio-ui.homeModules.bind` and set
+`programs.wallpaper-studio-bind.enable = true;`. This registers a local
+plugin source and an on-demand `wallpaper-studio-bind.service`, **not** a
+login service. `nix build .#bind` builds it without installing or starting it.
+The ordinary editor and SVG export do not depend on this package.
+
+1. If using `theta/wl-svg-bg`, clear its SVG setting **while enabled** to
+   release its outputs, then disable it. Stop any independently managed
+   `wl-svg-bg.service` yourself. The two owners are alternatives; bind refuses
+   takeover rather than stopping the other unit. Stop bind before switching back.
+2. In Patch Bay choose **Apply to desktop**. Close the editor: one independent
+   `--frames` child feeds persistent, click-through WebKit views. Re-Apply
+   changes the saved document without restarting a healthy service. Invalid
+   frames leave the last good scene up. IPC acceptance means the command was
+   dispatched, not that asynchronous startup succeeded. Check Noctalia's
+   notifications and `journalctl --user -u wallpaper-studio-bind.service`.
+3. Run **Stop** before disabling the plugin, uninstalling or removing the module:
+
+   ```sh
+   noctalia msg plugin theta/wallpaper.studio.bind:takeover all stop
+   ```
+
+   Stop restores Noctalia's native wallpaper (if enabled) and stops the unit,
+   including when every output is asleep. The project remains saved. Use the
+   same command ending in `apply` to resume. A shell reload adopts a running
+   unit; it does not restart a stopped one. Disable/uninstall request unit
+   teardown, but the host discards wallpaper effects from `onExit`; neither is
+   a substitute for Stop. If already disabled with outputs yielded, restarting
+   Noctalia clears its runtime ownership set.
+
+Linux samples CPU busy time and available RAM from procfs. Upload/download
+use the lowest-metric usable IPv4 default route (then IPv6; ties by interface
+name) in Mbit/s. Battery uses the first present system battery in name order,
+energy/charge pairs if available, and external power status. GPU needs a DRM
+`gpu_busy_percent`; temperature prefers a CPU package sensor via hwmon or a
+thermal zone. Missing readings use Design, not zero. Simulations stay in the
+editor. The surface follows the layer-shell load order and monitor ownership
+pattern of [wl-svg-bg.py](https://github.com/M4jor-Tom/wl-svg-bg.py/tree/04a6ddf);
+playback uses the shared inline SVG updater, not an external SVG file picker.
+
+For the animation regression fixture, run the three commands at the top of
+`tests/playback-inputs.py` from a checkout. They generate the six SVG inputs
+from the pinned renderer, without applying a scene or contacting Noctalia.

@@ -52,8 +52,8 @@
           '';
     in
     {
-      packages = forAll (
-        pkgs:
+      packages = nixpkgs.lib.genAttrs systems (
+        system: let pkgs = nixpkgs.legacyPackages.${system}; in
         rec {
           # The editor: one binary carrying its own stylesheet and its own copy
           # of htmx, with the renderer linked in. No node_modules, no bundler,
@@ -129,8 +129,14 @@
                 query = "?${builtins.baseNameOf server}";
               };
             };
+        } // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+          bind = pkgs.callPackage ./desktop/package.nix {
+            server = self.packages.${system}.server;
+          };
         }
       );
+
+      homeModules.bind = import ./desktop/home-module.nix { inherit self; };
 
       apps = forAll (
         pkgs:
@@ -180,7 +186,8 @@
       # `nix flake check` on its own only evaluates the outputs -- it would pass
       # on a flake whose package does not build. Pointing it at the package
       # gives it something to realise: the server compiles and its tests run.
-      checks = forAll (pkgs: { server = self.packages.${pkgs.stdenv.hostPlatform.system}.server; });
+      checks = forAll (pkgs: builtins.intersectAttrs { server = null; bind = null; }
+        self.packages.${pkgs.stdenv.hostPlatform.system});
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
