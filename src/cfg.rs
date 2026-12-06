@@ -79,7 +79,7 @@ pub fn with_alpha(swatch: &str, def: &str) -> String {
 
 /// Set one dotted path, creating the objects on the way and replacing only the
 /// leaf. FIELDS is ordered so a branch is created before the fields inside it.
-fn set(cfg: &mut Value, path: &str, value: Value) {
+pub(crate) fn set(cfg: &mut Value, path: &str, value: Value) {
     let keys: Vec<&str> = path.split('.').collect();
     let (last, parents) = keys.split_last().expect("a path has at least one key");
     let mut node = cfg;
@@ -88,6 +88,22 @@ fn set(cfg: &mut Value, path: &str, value: Value) {
             node[*k] = json!({});
         }
         node = node.get_mut(*k).expect("just created");
+    }
+    // Protobuf JSON also accepts lowerCamelCase. When patching an existing
+    // Design leaf, don't leave two spellings for the generator to reject.
+    if let Some((head, tail)) = last.split_once('_') {
+        let mut alias = head.to_owned();
+        for word in tail.split('_') {
+            let mut chars = word.chars();
+            if let Some(c) = chars.next() {
+                alias.push(c.to_ascii_uppercase());
+                alias.push_str(chars.as_str());
+            }
+        }
+        if let Some(existing) = node.get_mut(alias) {
+            *existing = value;
+            return;
+        }
     }
     node[*last] = value;
 }

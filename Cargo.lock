@@ -614,6 +614,7 @@ dependencies = [
  "form_urlencoded",
  "prost",
  "prost-types",
+ "serde",
  "serde_json",
  "tiny_http",
 ]

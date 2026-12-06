@@ -2,6 +2,7 @@
 //! route is testable without a socket -- and the sandbox this was written in
 //! forbids loopback connections, so that is the only kind of test there is.
 
+pub mod bindings;
 mod cfg;
 mod page;
 mod schema;

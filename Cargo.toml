@@ -11,6 +11,7 @@ askama = "0.16"
 # cargoLock.outputHashes in flake.nix -- nix build prints the value it wanted.
 bgsvg = { git = "https://github.com/M4jor-Tom/wallpaper.studio.svg.git" }
 form_urlencoded = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiny_http = "0.12"
 

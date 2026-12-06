@@ -58,6 +58,17 @@ pub enum Field {
 }
 
 impl Field {
+    /// Structural selectors belong to Design, not to the patch bay.
+    pub fn bindable(&self) -> bool {
+        !matches!(self, Field::Choice { .. } | Field::Toggle { .. })
+    }
+
+    /// The generator's matrix angle is a double even though its Design
+    /// control steps in whole degrees. All other number leaves are uint32.
+    pub fn integral(&self) -> bool {
+        matches!(self, Field::Number { path, .. } if *path != "overlay.matrix.angle")
+    }
+
     pub fn path(&self) -> &'static str {
         match self {
             Field::Number { path, .. }

@@ -1,0 +1,619 @@
+//! A project stores only Design and cables; readings belong to one resolve call.
+
+use crate::cfg::{self, Form};
+use crate::schema::{FIELDS, Field};
+use bgsvg::color::{hex_rgb, hex_rgba, mix};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub version: u32,
+    pub design: Value,
+    pub size: [u32; 2],
+    pub cables: BTreeMap<String, Cable>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cable {
+    pub source: Source,
+    pub map: Mapping,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<BatteryState, Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Battery,
+    Cpu,
+    Ram,
+    Gpu,
+    Upload,
+    Download,
+    Temperature,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BatteryState {
+    OnBattery,
+    Plugged,
+    NoBattery,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Samples {
+    pub battery_state: Option<BatteryState>,
+    pub battery_charge: Option<f64>,
+    pub cpu: Option<f64>,
+    pub ram: Option<f64>,
+    pub gpu: Option<f64>,
+    pub upload: Option<f64>,
+    pub download: Option<f64>,
+    pub temperature: Option<f64>,
+}
+
+impl Samples {
+    fn reading(&self, source: Source) -> Option<f64> {
+        match source {
+            Source::Battery if self.battery_state == Some(BatteryState::NoBattery) => None,
+            Source::Battery => self.battery_charge,
+            Source::Cpu => self.cpu,
+            Source::Ram => self.ram,
+            Source::Gpu => self.gpu,
+            Source::Upload => self.upload,
+            Source::Download => self.download,
+            Source::Temperature => self.temperature,
+        }
+        .filter(|x| x.is_finite())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Mapping {
+    Range { out: [f64; 2] },
+    ColorRamp { stops: Vec<Stop<String>> },
+    Threshold { stops: Vec<Stop<Value>> },
+}
+
+/// Positions are fractions of the cable's clamped input range, not sensor units.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stop<T> {
+    pub at: f64,
+    pub value: T,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fallback {
+    Inactive,
+    Unavailable,
+}
+
+#[derive(Debug)]
+pub struct CableResult {
+    pub reading: Option<f64>,
+    pub battery_state: Option<BatteryState>,
+    pub mapped: Option<Value>,
+    pub reason: Option<Fallback>,
+}
+
+#[derive(Debug)]
+pub struct Resolved {
+    pub scene: Value,
+    pub cables: BTreeMap<String, CableResult>,
+}
+
+fn bounds(cable: &Cable) -> Result<[f64; 2], String> {
+    let b = match cable.source {
+        Source::Upload | Source::Download | Source::Temperature => {
+            cable.bounds.ok_or("missing input bounds")?
+        }
+        _ => {
+            if cable.bounds.is_some_and(|b| b != [0., 100.]) {
+                return Err("percent bounds must be 0–100".into());
+            }
+            [0., 100.]
+        }
+    };
+    if !(b[0].is_finite() && b[1].is_finite() && b[0] < b[1]) {
+        return Err("bounds must be finite and increasing".into());
+    }
+    Ok(b)
+}
+
+fn fraction(x: f64, [lo, hi]: [f64; 2]) -> f64 {
+    let x = x.clamp(lo, hi);
+    if (hi - lo).is_infinite() {
+        // Both limits can be finite without their difference fitting in f64.
+        (x * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)
+    } else {
+        (x - lo) / (hi - lo)
+    }
+}
+
+fn positions<T>(stops: &[Stop<T>]) -> Result<(), String> {
+    if stops.is_empty()
+        || stops.iter().any(|s| !(0.0..=1.0).contains(&s.at))
+        || stops.windows(2).any(|p| p[0].at >= p[1].at)
+    {
+        return Err("stops must be strictly increasing positions in 0–1".into());
+    }
+    Ok(())
+}
+
+fn validate_color(color: &str, def: &str) -> Result<(), String> {
+    if def.len() == 9 {
+        hex_rgba(color).map(drop)
+    } else {
+        hex_rgb(color).map(drop)
+    }
+}
+
+fn validate_value(field: &Field, value: &Value) -> Result<(), String> {
+    let valid = match field {
+        Field::Number { min, max, .. } => value.as_f64().is_some_and(|n| {
+            (*min as f64..=*max as f64).contains(&n)
+                && (!field.integral() || value.as_i64().is_some())
+        }),
+        Field::Color { def, .. } => {
+            return validate_color(value.as_str().ok_or("expected a color")?, def);
+        }
+        Field::Enum { values, .. } => value.as_str().is_some_and(|s| values.contains(&s)),
+        Field::Flag { .. } => value.is_boolean(),
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("invalid target value: {value}"))
+    }
+}
+
+impl Mapping {
+    fn validate(&self, field: &Field) -> Result<(), String> {
+        match (self, field) {
+            (Self::Range { out }, Field::Number { min, max, .. })
+                if out.iter().all(|n| (*min as f64..=*max as f64).contains(n)) =>
+            {
+                Ok(())
+            }
+            (Self::ColorRamp { stops }, Field::Color { def, .. }) => {
+                positions(stops)?;
+                if stops.len() < 2 {
+                    return Err("a color ramp needs two or more stops".into());
+                }
+                stops.iter().try_for_each(|s| validate_color(&s.value, def))
+            }
+            (Self::Threshold { stops }, Field::Flag { .. } | Field::Enum { .. }) => {
+                positions(stops)?;
+                if stops[0].at != 0. {
+                    return Err("thresholds must start at zero".into());
+                }
+                stops
+                    .iter()
+                    .try_for_each(|s| validate_value(field, &s.value))
+            }
+            _ => Err("wrong mapping kind or output range for target".into()),
+        }
+    }
+
+    fn apply(&self, field: &Field, t: f64) -> Value {
+        match self {
+            Self::Range { out: [a, b] } => {
+                let n = a + (b - a) * t;
+                if field.integral() {
+                    json!(n.round() as i64)
+                } else {
+                    json!(n)
+                }
+            }
+            Self::Threshold { stops } => stops[stops.partition_point(|s| s.at <= t) - 1]
+                .value
+                .clone(),
+            Self::ColorRamp { stops } => {
+                let end = stops.partition_point(|s| s.at <= t);
+                if end == 0 {
+                    return json!(stops[0].value);
+                }
+                if end == stops.len() {
+                    return json!(stops[end - 1].value);
+                }
+                let (a, b) = (&stops[end - 1], &stops[end]);
+                let f = fraction(t, [a.at, b.at]);
+                let (rgb_a, alpha_a) = hex_rgba(&a.value).expect("validated stop");
+                let (rgb_b, alpha_b) = hex_rgba(&b.value).expect("validated stop");
+                let rgb = mix(&rgb_a, &rgb_b, f);
+                if a.value.trim().len() == 9 || b.value.trim().len() == 9 {
+                    let alpha =
+                        ((alpha_a + (alpha_b - alpha_a) * f) * 255.).round_ties_even() as u8;
+                    json!(format!("{rgb}{alpha:02x}"))
+                } else {
+                    json!(rgb)
+                }
+            }
+        }
+    }
+}
+
+/// Feed just the selected branches/toggles into the same gates as Design.
+/// Missing choices keep their schema defaults; follow checkboxes intentionally
+/// stay absent: the cable, not the picker, supplies the temporary color.
+fn selectors(design: &Value) -> Form {
+    FIELDS
+        .iter()
+        .filter_map(|field| {
+            let path = field.path();
+            let node = path.split('.').try_fold(design, |v, k| v.get(k))?;
+            let selected = match field {
+                Field::Choice { branches, .. } => {
+                    *branches.iter().find(|b| node[**b].is_object())?
+                }
+                Field::Toggle { .. } if node.is_object() => "on",
+                _ => return None,
+            };
+            Some((path.into(), selected.into()))
+        })
+        .collect()
+}
+
+fn resolve_one(
+    field: &Field,
+    cable: &Cable,
+    samples: &Samples,
+    selectors: &Form,
+) -> Result<CableResult, String> {
+    let bounds = bounds(cable)?;
+    cable.map.validate(field)?;
+    if !cable.overrides.is_empty() && cable.source != Source::Battery {
+        return Err("state overrides require a battery source".into());
+    }
+    for value in cable.overrides.values() {
+        validate_value(field, value)?;
+    }
+    let reading = samples.reading(cable.source);
+    let battery_state = if cable.source == Source::Battery {
+        samples.battery_state
+    } else {
+        None
+    };
+    let (mapped, reason) = if cfg::visible(field, selectors) {
+        let mapped = battery_state
+            .and_then(|s| cable.overrides.get(&s).cloned())
+            .or_else(|| reading.map(|x| cable.map.apply(field, fraction(x, bounds))));
+        let reason = mapped.is_none().then_some(Fallback::Unavailable);
+        (mapped, reason)
+    } else {
+        (None, Some(Fallback::Inactive))
+    };
+    Ok(CableResult {
+        reading,
+        battery_state,
+        mapped,
+        reason,
+    })
+}
+
+pub fn resolve(project: &Project, samples: &Samples) -> Result<Resolved, String> {
+    if project.version != 1 {
+        return Err(format!("unsupported project version {}", project.version));
+    }
+    if project.size.contains(&0) {
+        return Err("width and height must be non-zero".into());
+    }
+    bgsvg::load(&project.design.to_string()).map_err(|e| format!("Design: {e}"))?;
+    let selectors = selectors(&project.design);
+    let mut scene = project.design.clone();
+    let mut cables = BTreeMap::new();
+    for (path, cable) in &project.cables {
+        let field = FIELDS
+            .iter()
+            .find(|f| f.path() == path && f.bindable())
+            .ok_or_else(|| format!("{path}: not a visual target"))?;
+        let result =
+            resolve_one(field, cable, samples, &selectors).map_err(|e| format!("{path}: {e}"))?;
+        if let Some(value) = &result.mapped {
+            cfg::set(&mut scene, path, value.clone());
+        }
+        cables.insert(path.clone(), result);
+    }
+    if scene != project.design {
+        bgsvg::load(&scene.to_string()).map_err(|e| e.to_string())?;
+    }
+    Ok(Resolved { scene, cables })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SPIN: &str = "icon.punk.rider.spin_rpm";
+
+    #[test]
+    fn example_resolves_from_design_on_every_sample() {
+        let project: Project = serde_json::from_value(json!({
+            "version":1, "design":{"icon":{"punk":{}}}, "size":[1920,1080],
+            "cables":{(SPIN):{"source":"cpu","map":{"kind":"range","out":[2,24]}}}
+        }))
+        .unwrap();
+        let sample = Samples {
+            cpu: Some(50.0),
+            ..Samples::default()
+        };
+        let resolved = resolve(&project, &sample).unwrap();
+        assert_eq!(resolved.scene["icon"]["punk"]["rider"]["spin_rpm"], 13);
+        assert_eq!(
+            resolve(&project, &Samples::default()).unwrap().scene,
+            json!({"icon":{"punk":{}}})
+        );
+    }
+    fn project(design: Value, cables: Value) -> Project {
+        serde_json::from_value(
+            json!({"version":1,"design":design,"size":[800,600],"cables":cables}),
+        )
+        .unwrap()
+    }
+
+    fn range(source: &str, out: [i64; 2]) -> Value {
+        json!({"source":source,"map":{"kind":"range","out":out}})
+    }
+    fn ramp(source: &str, colors: [&str; 2]) -> Value {
+        json!({"source":source,"map":{"kind":"color_ramp","stops":[{"at":0,"value":colors[0]},{"at":1,"value":colors[1]}]}})
+    }
+    fn threshold(value: Value) -> Value {
+        json!({"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":value}]}})
+    }
+
+    #[test]
+    fn absolute_bounds_clamp_and_fan_out_independently() {
+        let bpm = "icon.punk.rider.bpm";
+        let mut cable = range("temperature", [2, 24]);
+        cable["bounds"] = json!([50, 80]);
+        let mut other = range("temperature", [40, 200]);
+        other["bounds"] = json!([0, 100]);
+        let mut p = project(
+            json!({"icon":{"punk":{}}}),
+            json!({(SPIN):cable,(bpm):other}),
+        );
+        for (c, spin, beat) in [(40., 2, 104), (65., 13, 144), (95., 24, 192)] {
+            let r = resolve(
+                &p,
+                &Samples {
+                    temperature: Some(c),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                r.scene["icon"]["punk"]["rider"],
+                json!({"spin_rpm":spin,"bpm":beat})
+            );
+            assert_eq!(r.cables[SPIN].reading, Some(c));
+            assert_eq!(r.cables[SPIN].mapped, Some(json!(spin)));
+        }
+        for bounds in [
+            None,
+            Some([3., 3.]),
+            Some([8., 7.]),
+            Some([f64::NAN, 1.]),
+            Some([1., f64::INFINITY]),
+        ] {
+            p.cables.get_mut(SPIN).unwrap().bounds = bounds;
+            assert!(resolve(&p, &Samples::default()).unwrap_err().contains(SPIN));
+        }
+    }
+
+    #[test]
+    fn charge_is_fractional_and_each_state_can_override_it() {
+        let mut cable = ramp("battery", ["#000000", "#ffffff"]);
+        cable["overrides"] = json!({"PLUGGED":"#0000ff"});
+        let mut p = project(
+            json!({"icon":{"punk":{}},"zine":{"spot":"#aa0000"}}),
+            json!({"zine.spot":cable}),
+        );
+        let color = |p: &Project, state, charge| {
+            let r = resolve(
+                p,
+                &Samples {
+                    battery_state: state,
+                    battery_charge: charge,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            r.scene["zine"]["spot"].clone()
+        };
+        use BatteryState::*;
+        assert_eq!(color(&p, Some(OnBattery), Some(62.5)), "#9f9f9f");
+        assert_eq!(color(&p, Some(Plugged), Some(62.5)), "#0000ff");
+        assert_eq!(color(&p, Some(NoBattery), Some(62.5)), "#aa0000");
+        p.cables
+            .get_mut("zine.spot")
+            .unwrap()
+            .overrides
+            .extend([(OnBattery, json!("#123456")), (NoBattery, json!("#ffffff"))]);
+        assert_eq!(color(&p, Some(OnBattery), None), "#123456");
+        assert_eq!(color(&p, Some(NoBattery), None), "#ffffff");
+        assert_eq!(color(&p, None, None), "#aa0000");
+    }
+
+    #[test]
+    fn only_active_design_branches_receive_values() {
+        let p = project(
+            json!({"icon":{"ship":{}}}),
+            json!({(SPIN):range("cpu",[0,30]),"zine.spot":ramp("cpu",["#000000","#ffffff"]),"overlay.matrix.angle":range("cpu",[0,360])}),
+        );
+        let sample = Samples {
+            cpu: Some(50.),
+            ..Default::default()
+        };
+        let r = resolve(&p, &sample).unwrap();
+        assert_eq!(r.scene, p.design);
+        assert!(
+            r.cables
+                .values()
+                .all(|v| v.reason == Some(Fallback::Inactive))
+        );
+        let p = project(
+            json!({}),
+            json!({"icon.hexatri.motion":threshold(json!("STATIC"))}),
+        );
+        assert_eq!(
+            resolve(&p, &sample).unwrap().scene,
+            json!({"icon":{"hexatri":{"motion":"STATIC"}}})
+        );
+        let mut p = project(
+            json!({"icon":{"park":{}}}),
+            json!({"icon.park.beanie":ramp("cpu",["#000000","#ffffff"])}),
+        );
+        assert_eq!(
+            resolve(&p, &sample).unwrap().scene["icon"]["park"]["beanie"],
+            "#808080"
+        );
+        p.cables.clear();
+        assert_eq!(resolve(&p, &sample).unwrap().scene, p.design);
+    }
+
+    #[test]
+    fn named_thresholds_switch_at_the_boundary() {
+        let mut snow = threshold(json!("FLURRY"));
+        snow["map"]["stops"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"at":0.6,"value":"BLIZZARD"}));
+        let mut flag = threshold(json!(false));
+        flag["map"]["stops"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"at":0.5,"value":true}));
+        let p = project(
+            json!({"background":{"summit":{}},"icon":{"punk":{}}}),
+            json!({"background.summit.snow":snow,"icon.punk.chatter":flag}),
+        );
+        for (x, s, f) in [
+            (0., "FLURRY", false),
+            (59., "FLURRY", true),
+            (60., "BLIZZARD", true),
+        ] {
+            let r = resolve(
+                &p,
+                &Samples {
+                    cpu: Some(x),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(r.scene["background"]["summit"]["snow"], s);
+            assert_eq!(r.scene["icon"]["punk"]["chatter"], f);
+        }
+    }
+
+    #[test]
+    fn reject_invalid_documents_even_without_a_reading() {
+        let mut p = project(json!({}), json!({}));
+        p.version = 2;
+        assert!(resolve(&p, &Samples::default()).is_err());
+        let mut wrong_bounds = range("gpu", [0, 30]);
+        wrong_bounds["bounds"] = json!([10, 90]);
+        let mut bad_override = range("battery", [0, 30]);
+        bad_override["overrides"] = json!({"NO_BATTERY":31});
+        let mut unordered = ramp("ram", ["#000000", "#cccccc"]);
+        unordered["map"]["stops"][1]["at"] = json!(0);
+        for (path, cable) in [
+            (SPIN, wrong_bounds),
+            (SPIN, bad_override),
+            (SPIN, range("cpu", [0, 31])),
+            ("output.file.path", threshold(json!("x"))),
+            ("res", range("cpu", [0, 1])),
+            ("icon", threshold(json!("ship"))),
+            ("overlay.matrix", threshold(json!(true))),
+            (SPIN, threshold(json!(true))),
+            ("background.summit.snow", threshold(json!("NOPE"))),
+            ("icon.punk.chatter", threshold(json!("yes"))),
+            ("zine.spot", unordered),
+            ("zine.spot", ramp("cpu", ["#000000ff", "#ffffff"])),
+        ] {
+            let p = project(json!({}), json!({(path):cable}));
+            assert!(
+                resolve(&p, &Samples::default()).unwrap_err().contains(path),
+                "{path}"
+            );
+        }
+        let p = project(
+            json!({}),
+            json!({"background.trihex.motion":threshold(json!("CLOSEOPEN"))}),
+        );
+        assert!(
+            resolve(
+                &p,
+                &Samples {
+                    cpu: Some(10.),
+                    ..Default::default()
+                }
+            )
+            .unwrap_err()
+            .contains("CLOSEOPEN")
+        );
+    }
+
+    #[test]
+    fn overlay_angle_keeps_fraction_and_ramp_interpolates_alpha() {
+        let mut ramp = ramp("download", ["#ffffffff", "#00000000"]);
+        ramp["bounds"] = json!([0, 8]);
+        ramp["map"]["stops"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, json!({"at":0.5,"value":"#ff000080"}));
+        let mut angle = range("upload", [0, 90]);
+        angle["bounds"] = json!([0, 8]);
+        let p = project(
+            json!({"overlay":{"matrix":{}}}),
+            json!({"overlay.matrix.angle":angle,"overlay.matrix.color":ramp}),
+        );
+        let r = resolve(
+            &p,
+            &Samples {
+                upload: Some(1.),
+                download: Some(6.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            r.scene["overlay"]["matrix"],
+            json!({"angle":11.25,"color":"#80000040"})
+        );
+    }
+
+    #[test]
+    fn a_valid_proto_json_design_can_spell_its_fixed_leaf_in_camel_case() {
+        let p = project(
+            json!({"icon":{"punk":{"rider":{"spinRpm":7}}}}),
+            json!({(SPIN):range("gpu",[2,24])}),
+        );
+        let r = resolve(&p, &Samples::default()).unwrap();
+        assert_eq!(r.cables[SPIN].reason, Some(Fallback::Unavailable));
+        assert_eq!(r.scene, p.design);
+        let r = resolve(
+            &p,
+            &Samples {
+                gpu: Some(0.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.cables[SPIN].mapped, Some(json!(2)));
+        assert_eq!(
+            r.scene["icon"]["punk"]["rider"].as_object().unwrap().len(),
+            1
+        );
+    }
+}
