@@ -292,6 +292,12 @@ fn temperature(class: &Path) -> Option<(String, f64)> {
             else {
                 continue;
             };
+            // Drivers need not expose a fault flag. If they do, require a clear flag.
+            match fs::read_to_string(chip.join(format!("{channel}_fault"))) {
+                Ok(flag) if flag.trim() == "0" => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                _ => continue,
+            }
             let label = text(&chip.join(format!("{channel}_label"))).unwrap_or_default();
             let rank =
                 if label.starts_with("Package id") || matches!(label.as_str(), "Tdie" | "Tctl") {
@@ -522,6 +528,24 @@ mod tests {
                 .unwrap()
                 .contains("Package id 0")
         );
+    }
+
+    #[test]
+    fn hwmon_fault_skips_channel_until_cleared() {
+        let f = Fixture::new("temperature-fault");
+        let mut sampler = Sampler::rooted(&f.0);
+        f.put("sys/class/hwmon/hwmon0/name", "coretemp");
+        f.put("sys/class/hwmon/hwmon0/temp1_label", "Package id 0");
+        f.put("sys/class/hwmon/hwmon0/temp1_input", "0");
+        let fault = "sys/class/hwmon/hwmon0/temp1_fault";
+        let fallback = "sys/class/hwmon/hwmon0/temp2_input";
+        f.put(fault, "1\n");
+        f.put(fallback, "42500");
+        assert_eq!(sampler.sample_at(Instant::now()).temperature, Some(42.5));
+        f.remove(fallback);
+        assert_eq!(sampler.sample_at(Instant::now()).temperature, None);
+        f.put(fault, "0\n");
+        assert_eq!(sampler.sample_at(Instant::now()).temperature, Some(0.));
     }
 
     #[cfg(unix)]
