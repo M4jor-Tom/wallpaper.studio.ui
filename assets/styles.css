@@ -267,6 +267,7 @@ input[type="number"], input[type="color"], input[type="text"], select {
    and the render behind it is the window at every width. */
 @media (max-width: 768px) {
   .row input[type="checkbox"] { width: 44px; height: 44px; }
+  #mapping label:has(> input[type="checkbox"]) { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
