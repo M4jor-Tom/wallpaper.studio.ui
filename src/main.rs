@@ -365,6 +365,11 @@ fn route(
         (Method::Get, "/styles.css") => {
             Reply::new(200, "text/css; charset=utf-8", STYLES.to_string())
         }
+        (Method::Get, "/playback.js") => Reply::new(
+            200,
+            "text/javascript; charset=utf-8",
+            include_str!("../assets/playback.js").into(),
+        ),
         (Method::Get, "/patch.js") => Reply::new(
             200,
             "text/javascript; charset=utf-8",

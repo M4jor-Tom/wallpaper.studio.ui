@@ -6,6 +6,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const stage = $('stage'), simulation = $('simulation');
   const states = ['ON_BATTERY', 'PLUGGED', 'NO_BATTERY'];
   const cables = JSON.parse($('cables').value);
+  // Keep the generator XML intact; htmx swaps only the status fragments.
+  stage.addEventListener('htmx:beforeSwap', ({detail}) => {
+    const marker = '<!--preview-status-->';
+    const boundary = detail.serverResponse.indexOf(marker);
+    if (boundary < 0) return;
+    const svg = detail.serverResponse.slice(0, boundary).trim();
+    if (svg) updateWallpaper(svg);
+    detail.serverResponse = detail.serverResponse.slice(boundary + marker.length);
+  });
   let draft;
 
   function button(parent, text, click) {

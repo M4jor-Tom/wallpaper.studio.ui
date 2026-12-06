@@ -8,6 +8,7 @@
     <style>{{ style|safe }}</style>
     <title>bgsvg studio</title>
     <script src="/htmx.min.js" defer></script>
+    <script src="/playback.js" defer></script>
     <script src="/patch.js" defer></script>
   </head>
   <body>
@@ -15,10 +16,9 @@
        natively. #stage listens on its behalf. `changed` is deliberately absent:
        it tests the value of the element the trigger is on, and this is a div.
        The triggers are #controls and #export rather than #cfg because the mood
-       tabs sit in the form too but change nothing the renderer sees, and a
-       swap would restart every animation. #}
+       tabs sit in the form too but change nothing the renderer sees. #}
     <div id="stage" hx-post="/preview" hx-include="#cfg"
-         hx-trigger="patch-preview, input delay:100ms from:#controls, input delay:100ms from:#export" hx-swap="innerHTML">{{ svg|safe }}</div>
+         hx-trigger="patch-preview, input delay:100ms from:#controls, input delay:100ms from:#export" hx-swap="none">{{ svg|safe }}</div>
     <div id="dock">
       <header>
         {# The form's default button, and the reason it is first: implicit
