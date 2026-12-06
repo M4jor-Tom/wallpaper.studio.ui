@@ -15,6 +15,17 @@ document.addEventListener('DOMContentLoaded', () => {
     if (svg) updateWallpaper(svg);
     detail.serverResponse = detail.serverResponse.slice(boundary + marker.length);
   });
+  // Read the generated gate on the row, not visibility of its workspace:
+  // Patch Bay still submits Design. Read-only numbers skip native validation
+  // but, unlike disabled inputs, keep their draft on full-page POSTs.
+  const controls = $('controls');
+  function syncDesignValidity() {
+    for (const input of controls.querySelectorAll('input[type=number]')) {
+      input.readOnly = getComputedStyle(input.closest('[data-field]')).display === 'none';
+    }
+  }
+  controls.addEventListener('change', syncDesignValidity);
+  syncDesignValidity();
   let draft;
 
   function button(parent, text, click) {
