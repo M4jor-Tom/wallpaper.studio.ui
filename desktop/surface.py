@@ -13,7 +13,9 @@ class Surfaces:
         self.create = create
         self.views = {}
         self.loaded = set()
-        self.last = None
+        self.serial = 0
+        self.accepted = None
+        self.pending = None
 
     def sync(self, live):
         for name in self.views.keys() - live.keys():
@@ -26,13 +28,25 @@ class Surfaces:
     def ready(self, view):
         if view in self.views.values():
             self.loaded.add(view)
-            if self.last is not None:
-                view.draw(self.last)
+            if self.accepted:
+                view.draw(self.accepted)
+            if self.pending:
+                view.draw(self.pending)
 
     def frame(self, svg):
-        self.last = svg
+        self.serial += 1
+        self.pending = frame = (self.serial, svg)
         for view in self.loaded:
-            view.draw(svg)
+            view.draw(frame)
+
+    def evaluated(self, frame, ok):
+        if self.pending is frame:
+            self.pending = None
+        # Completions from different WebViews can arrive in either order.
+        if ok and (not self.accepted or frame[0] > self.accepted[0]):
+            self.accepted = frame
+        if not ok:
+            print('WebKit rejected generator frame; keeping last good wallpaper', file=sys.stderr)
 
 
 def self_check():
@@ -46,8 +60,12 @@ def self_check():
         def destroy(self):
             events.append(('drop', self.name))
 
-        def draw(self, svg):
-            events.append((svg, self.name))
+        def draw(self, frame):
+            svg = frame[1]
+            ok = svg != 'rejected'
+            scene.evaluated(frame, ok)
+            if ok:
+                events.append((svg, self.name))
 
     scene = Surfaces(View)
 
@@ -57,15 +75,21 @@ def self_check():
     sync('DP-1')
     scene.frame('frame1')
     scene.ready(scene.views['DP-1'])
+    scene.frame('rejected')
     sync('DP-1', 'HDMI-A-1')
     scene.ready(scene.views['HDMI-A-1'])
+    assert events == [('add', 'DP-1'), ('frame1', 'DP-1'), ('add', 'HDMI-A-1'), ('frame1', 'HDMI-A-1')]
+    events.clear()
+    scene.frame('next-good')
+    assert set(events) == {('next-good', 'DP-1'), ('next-good', 'HDMI-A-1')}
+    events.clear()
     sync()
+    assert set(events) == {('drop', 'DP-1'), ('drop', 'HDMI-A-1')}
+    events.clear()
     scene.frame('frame2')
     sync('DP-1')
     scene.ready(scene.views['DP-1'])
-    assert events[:4] == [('add', 'DP-1'), ('frame1', 'DP-1'), ('add', 'HDMI-A-1'), ('frame1', 'HDMI-A-1')]
-    assert set(events[4:6]) == {('drop', 'DP-1'), ('drop', 'HDMI-A-1')}
-    assert events[6:] == [('add', 'DP-1'), ('frame2', 'DP-1')]
+    assert events == [('add', 'DP-1'), ('next-good', 'DP-1'), ('frame2', 'DP-1')]
     print('monitor reconciliation and last frame replay passed')
 
 
@@ -94,7 +118,7 @@ def run():
 
     def started():
         nonlocal notify_socket
-        if notify_socket and scene.last and all(view.painted for view in scene.views.values()):
+        if notify_socket and (scene.accepted or scene.pending) and all(view.painted for view in scene.views.values()):
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
                 sock.sendto(b'READY=1', '\0' + notify_socket[1:] if notify_socket.startswith('@') else notify_socket)
             notify_socket = None
@@ -123,20 +147,24 @@ def run():
             self.web.load_html(page, None)
             self.painted = False
 
-        def draw(self, svg):
+        def draw(self, frame):
             def complete(web, result):
                 if self not in scene.loaded:
                     return
                 try:
-                    if not web.evaluate_javascript_finish(result).to_boolean():
-                        raise ValueError('WebKit rejected generator frame')
-                    if not self.painted:
-                        self.painted = True
-                        self.present()
+                    ok = web.evaluate_javascript_finish(result).to_boolean()
+                except GLib.Error as exc:
+                    print(exc, file=sys.stderr)
+                    ok = False
+                scene.evaluated(frame, ok)
+                if ok and not self.painted:
+                    self.painted = True
+                    self.present()
+                    try:
                         started()
-                except (GLib.Error, ValueError, OSError) as exc:
-                    fail(exc)
-            self.web.evaluate_javascript('updateWallpaper(' + json.dumps(svg) + ')', -1,
+                    except OSError as exc:
+                        fail(exc)
+            self.web.evaluate_javascript('updateWallpaper(' + json.dumps(frame[1]) + ')', -1,
                                          None, None, None, complete)
 
     scene = Surfaces(Screen)
