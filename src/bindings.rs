@@ -139,6 +139,24 @@ fn fraction(x: f64, [lo, hi]: [f64; 2]) -> f64 {
     }
 }
 
+fn map_range(x: f64, [lo, hi]: [f64; 2], [a, b]: [f64; 2]) -> f64 {
+    if x <= lo {
+        return a;
+    }
+    if x >= hi {
+        return b;
+    }
+    let span = hi - lo;
+    let scaled = (x - lo) * (b - a);
+    // Divide last: normalizing 58/100 first loses the 14.5 tie on 0–25 RPM.
+    let n = if scaled.is_normal() && span.is_finite() {
+        a + scaled / span
+    } else {
+        a + fraction(x, [lo, hi]) * (b - a)
+    };
+    n.clamp(a.min(b), a.max(b))
+}
+
 fn positions<T>(stops: &[Stop<T>]) -> Result<(), String> {
     if stops.is_empty()
         || stops.iter().any(|s| !(0.0..=1.0).contains(&s.at))
@@ -207,16 +225,8 @@ impl Mapping {
 
     fn apply(&self, field: &Field, x: f64, bounds: [f64; 2]) -> Value {
         match self {
-            Self::Range { out: [a, b] } => {
-                let [lo, hi] = bounds;
-                let span = hi - lo;
-                let scaled = (x.clamp(lo, hi) - lo) * (b - a);
-                // Divide last: normalizing 58/100 first loses the 14.5 tie on 0–25 RPM.
-                let n = if scaled.is_normal() && span.is_finite() {
-                    a + scaled / span
-                } else {
-                    a + fraction(x, bounds) * (b - a)
-                };
+            Self::Range { out } => {
+                let n = map_range(x, bounds, *out);
                 if field.integral() {
                     json!(n.round() as i64)
                 } else {
@@ -398,6 +408,26 @@ mod tests {
             assert_eq!(
                 resolve(&p, &sample).unwrap().scene["icon"]["punk"]["rider"]["spin_rpm"],
                 rpm
+            );
+        }
+    }
+
+    #[test]
+    fn clamped_upload_maps_to_exact_angle_endpoints() {
+        let mut cable = range("upload", [360, 0]);
+        cable["bounds"] = json!([0, 0.83]);
+        let p = project(
+            json!({"overlay":{"matrix":{}}}),
+            json!({"overlay.matrix.angle":cable}),
+        );
+        for (upload, angle) in [(-0.1, 360.), (0., 360.), (0.83, 0.), (1., 0.)] {
+            let sample = Samples {
+                upload: Some(upload),
+                ..Default::default()
+            };
+            assert_eq!(
+                resolve(&p, &sample).unwrap().scene["overlay"]["matrix"]["angle"],
+                angle
             );
         }
     }
