@@ -4,6 +4,7 @@ local outputs, enabled, calls, errors, yielded = {}, {}, {}, {}, {}
 local project, running, old, startOK = false, false, 'inactive', true
 local claims, stopOK = 0, true
 local pending, unitState, probeError
+local holdCompetitorProbe = false
 local vm = 0
 local function reload()
     vm = vm + 1 -- outstanding workers survive, callbacks into their old VM do not
@@ -44,6 +45,7 @@ noctalia = {
         local status, out = 0, ''
         if service ~= unit then
             assert(action == 'is-active' and service == 'wl-svg-bg.service')
+            if holdCompetitorProbe then return true end -- VM reload discards this callback
             out = old
             status = old == 'active' and 0 or 3
         elseif action == 'is-active' then
@@ -144,6 +146,18 @@ for _, competitor in ipairs({'inactive', 'active'}) do
     end
     old = 'inactive'
 end
+
+-- Apply was dispatched during Stop, but its VM never finished preflight.
+onIpc('apply'); pending = {}; onIpc('stop'); before = claims
+holdCompetitorProbe = true; onIpc('apply'); assert(#pending == 1 and claims == before)
+local preflightIntent = wanted
+local priorCalls = #calls
+holdCompetitorProbe = false; reload()
+assert(calls[priorCalls + 1] == 'is-active wl-svg-bg.service', 'reload lost Apply during preflight')
+assert(preflightIntent == 'apply' and wanted == 'start' and #pending == 2 and claims == before)
+pending[1](); assert(not running and not next(yielded))
+local resumed = pending[2]; pending = nil; resumed()
+assert(running and yielded['HDMI-A-1'] and not wanted)
 
 -- A negative probe is not necessarily a dead unit, during adoption or monitoring.
 for _, fail in ipairs({'launch', 'bus'}) do

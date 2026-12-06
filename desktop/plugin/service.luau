@@ -33,14 +33,18 @@ local function claimOutputs()
     end
 end
 
--- Record the requested mutation *before* scheduling its worker. unit-command
--- orders manager operations under a per-user lock, including across VM reloads.
-local function changeUnit(verb, callback)
+local function recordIntent(verb)
     if not intent or not noctalia.writeFile(intent, verb) then
         release()
         report("Could not record playback " .. verb .. " under XDG_RUNTIME_DIR")
-        return
+        return false
     end
+    return true
+end
+
+-- unit-command orders authorized manager operations under a per-user lock.
+local function changeUnit(verb, callback)
+    if not recordIntent(verb) then return end
     local argv = {noctalia.pluginDir() .. "/unit-command", intent, verb}
     local ticket = generation
     local done = callback and function(r)
@@ -121,6 +125,8 @@ local function apply()
         report("No applied project. Apply a Design in wallpaper.studio.ui first.")
         return
     end
+    -- Persist the request before async preflight without authorizing a start.
+    if not recordIntent("apply") then return end
     whenAvailable(function()
         changeUnit("start", function(r)
             if r.exitCode ~= 0 then
@@ -163,7 +169,7 @@ end
 -- A worker may still be queued behind the opposite operation. Replay the
 -- unacknowledged intent under the same lock, not the manager's interim state.
 local pending = intent and noctalia.readFile(intent)
-if pending == "start" then
+if pending == "apply" or pending == "start" then
     apply()
 elseif pending == "stop" then
     stop()
