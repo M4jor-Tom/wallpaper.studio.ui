@@ -1,6 +1,7 @@
 -- A service is a singleton. Noctalia dispatches `all apply` as onIpc("apply", "").
 local unit = "wallpaper-studio-bind.service"
-local owned = {}
+-- Match the lifetime of Noctalia's yielded outputs, not the current script VM.
+local owned = noctalia.state.get("ownedConnectors") or {}
 local active = false
 local generation = 0
 
@@ -10,6 +11,7 @@ local function release()
         noctalia.setWallpaperEnabled(name, true)
     end
     owned = {}
+    noctalia.state.set("ownedConnectors", owned)
 end
 
 local function report(message)
@@ -22,6 +24,7 @@ function onOutputsChanged()
             if not owned[output.name] then
                 noctalia.setWallpaperEnabled(output.name, false)
                 owned[output.name] = true
+                noctalia.state.set("ownedConnectors", owned)
             end
         end
     end
@@ -96,7 +99,7 @@ end
 
 -- Adopt a running unit after shell reload. A stopped one stays stopped.
 ctl("is-active", unit, function(r)
-    if r.exitCode == 0 then apply() end
+    if r.exitCode == 0 then apply() elseif next(owned) then release() end
 end)
 
 noctalia.setUpdateInterval(5000)

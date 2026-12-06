@@ -3,7 +3,14 @@ local unit = "wallpaper-studio-bind.service"
 local outputs, enabled, calls, errors, yielded = {}, {}, {}, {}, {}
 local project, running, old, startOK = false, false, 'inactive', true
 local pending
+local state = {}
 noctalia = {
+    state = {
+        get = function(k) return state[k] end,
+        set = function(k, names)
+            state[k] = {}; for n in pairs(names) do state[k][n] = true end
+        end,
+    },
     outputs = function() return outputs end,
     getSetting = function(key) assert(key == 'plugins.enabled'); return enabled end,
     getenv = function(_) return '/config' end,
@@ -44,7 +51,11 @@ old = 'inactive'; startOK = false; onIpc('apply'); assert(not running and #error
 startOK = true; onIpc('apply'); assert(running and not next(yielded))
 outputs = {{name='DP-1'}}; onOutputsChanged(); assert(yielded['DP-1'])
 onIpc('apply'); assert(running and yielded['DP-1'])
-outputs = {}; onIpc('stop'); assert(not running and not next(yielded))
+outputs = {}; onOutputsChanged()
+-- Script reload is not a host restart: Noctalia still remembers the sleeping DP-1.
+dofile('service.luau'); assert(yielded['DP-1'])
+onIpc('stop'); assert(not running)
+outputs = {{name='DP-1'}}; onOutputsChanged(); assert(not yielded['DP-1'])
 outputs = {{name='HDMI-A-1'}}; onOutputsChanged(); assert(not next(yielded))
 pending = true; onIpc('apply'); onIpc('stop'); pending(); assert(not next(yielded))
 pending = nil; onIpc('apply'); assert(yielded['HDMI-A-1'])
@@ -53,7 +64,7 @@ for _,reason in ipairs({'disable', 'uninstall'}) do
     onIpc('apply'); assert(running and yielded['HDMI-A-1']); local n = #calls
     onExit(0, reason); assert(#calls == n+1 and calls[#calls] == 'stop '..unit)
     assert(not running and yielded['HDMI-A-1']) -- detached stop, NOT a live release
-    yielded = {}; dofile('service.luau') -- a fresh host clears its managed set
+    yielded = {}; state = {}; dofile('service.luau') -- a fresh host clears its managed set
 end
 onIpc('apply'); old = 'active'; update(); assert(not running and not next(yielded))
 running = true; dofile('service.luau'); assert(not running and not next(yielded))
