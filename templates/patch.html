@@ -1,0 +1,25 @@
+<input type="hidden" id="cables" name="cables" value="{{ patch.cables }}">
+<section id="patch" aria-label="Patch Bay">
+  <div class="patch-heading"><div><h2>Patch Bay</h2><p>Connect a reading to a visual parameter. Only the preview changes.</p></div>
+    <label>Readings<select name="mode" id="mode"><option value="live">Live</option><option value="simulate"{% if patch.simulated %} selected{% endif %}>Simulated</option></select></label>
+  </div>
+  <div class="patch-grid">
+    <section><h3>01 · Source</h3>
+      <label for="source">System signal</label><select id="source">{% for (id,label,_,_) in patch.sources %}<option value="{{ id }}">{{ label }}</option>{% endfor %}</select>
+      <dl class="meters">{% for (id,label,_,_) in patch.sources %}<dt>{{ label }}</dt><dd id="reading-{{ id }}">—</dd>{% endfor %}</dl>
+      <fieldset id="simulation"><legend>Simulate readings</legend><small>Blank means unavailable.</small>
+        <label>Power state<select id="sim-state" name="sim-state">{% for state in ["ON_BATTERY","PLUGGED","NO_BATTERY"] %}<option{% if patch.state == *state %} selected{% endif %}>{{ state }}</option>{% endfor %}</select></label>
+        {# Rust validates these preview-only readings. Native form constraints
+           on them would also block exporting a perfectly good Design. #}
+        {% for (id,label,unit,value) in patch.sources %}<label>{{ label }} ({{ unit.trim() }})<input type="text" inputmode="decimal" id="sim-{{ id }}" name="sim-{{ id }}" value="{{ value }}" placeholder="unavailable"></label>{% endfor %}
+      </fieldset>
+    </section>
+    <section><h3>02 · Mapping</h3><div id="mapping"></div></section>
+    <section><h3>03 · Target</h3><label for="socket">Visual parameter</label><select id="socket">
+      {% for s in patch.sockets %}<option value="{{ s.path }}" data-label="{{ s.label }}" data-kind="{{ s.kind }}" data-min="{{ s.min }}" data-max="{{ s.max }}" data-step="{{ s.step }}" data-default="{{ s.default }}" data-choices="{{ s.choices }}">{{ s.path }}</option>{% endfor %}
+      </select><p id="socket-label"></p><p id="incoming"></p>
+      <button type="button" id="connect">Connect</button><button type="button" id="disconnect">Disconnect</button>
+    </section>
+  </div>
+  <h3>Connected routes</h3><div id="routes"><p>No cables connected.</p></div>
+</section>

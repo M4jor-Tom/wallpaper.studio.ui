@@ -1,6 +1,5 @@
-//! The editor as a server. Routing is a pure function of the request, so every
-//! route is testable without a socket -- and the sandbox this was written in
-//! forbids loopback connections, so that is the only kind of test there is.
+//! The loopback editor. A sampler lives across requests; the Design and patch
+//! draft are rebuilt from one posted form, never from server-side project state.
 
 pub mod bindings;
 mod cfg;
@@ -9,8 +8,10 @@ mod schema;
 pub mod signals;
 
 use askama::Template;
+use bindings::{BatteryState, Fallback, Project, Samples, Source};
 use cfg::Form;
 use page::{Page, Preview, controls};
+use signals::{Descriptions, Sampler};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -101,6 +102,7 @@ fn view(form: Option<&Form>, theme: &'static str, error: String) -> Page {
         Err(e) => (String::new(), if error.is_empty() { e } else { error }),
     };
     Page {
+        patch: page::patch(f),
         theme,
         controls: controls(form),
         resolutions: &bgsvg::params::RESOLUTIONS,
@@ -116,31 +118,164 @@ fn view(form: Option<&Form>, theme: &'static str, error: String) -> Page {
     }
 }
 
-/// A keystroke. The response is the render for #stage plus the banner out of
-/// band, so the form keeps its focus and its caret.
-fn preview(form: &Form) -> Reply {
-    match render(form) {
-        Ok(svg) => Reply::html(
-            Preview {
-                svg,
-                error: String::new(),
-            }
-            .render()
-            .expect("the preview template renders"),
-        ),
-        // The preview never blanks: it holds the last valid render, so a config
-        // in a half-finished state does not destroy what you were looking at.
-        // Without HX-Reswap the empty body would be swapped in and #stage would
-        // go blank; the out-of-band banner is applied either way.
-        Err(e) => Reply::html(
-            Preview {
-                svg: String::new(),
-                error: e,
-            }
-            .render()
-            .expect("the preview template renders"),
+/// Blank simulated inputs are unavailable, not zero or a live reading.
+fn simulation(form: &Form) -> Result<Samples, String> {
+    let number = |id: &str| -> Result<Option<f64>, String> {
+        let Some(raw) = cfg::get(form, &format!("sim-{id}")).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let n = raw
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("{id}: expected a finite reading"))?;
+        if matches!(id, "cpu" | "ram" | "gpu" | "battery") && !(0.0..=100.0).contains(&n)
+            || matches!(id, "upload" | "download") && n < 0.
+        {
+            return Err(format!("{id}: reading outside source range"));
+        }
+        Ok(Some(n))
+    };
+    let state = match cfg::get(form, "sim-state").unwrap_or("ON_BATTERY") {
+        "ON_BATTERY" => BatteryState::OnBattery,
+        "PLUGGED" => BatteryState::Plugged,
+        "NO_BATTERY" => BatteryState::NoBattery,
+        _ => return Err("unexpected battery state".into()),
+    };
+    Ok(Samples {
+        battery_state: Some(state),
+        battery_charge: if state == BatteryState::NoBattery {
+            None
+        } else {
+            number("battery")?
+        },
+        cpu: number("cpu")?,
+        ram: number("ram")?,
+        gpu: number("gpu")?,
+        upload: number("upload")?,
+        download: number("download")?,
+        temperature: number("temperature")?,
+    })
+}
+
+fn reading(n: Option<f64>, unit: &str) -> String {
+    n.map(|n| {
+        format!(
+            "{}{unit}",
+            format!("{n:.2}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
         )
-        .with("HX-Reswap", "none"),
+    })
+    .unwrap_or_else(|| "unavailable".into())
+}
+
+fn patch_preview(
+    form: &Form,
+    sampler: &mut Sampler,
+    fragment: &mut Preview,
+) -> Result<String, String> {
+    let (w, h) = resolve(form)?;
+    let project = Project {
+        version: 1,
+        design: cfg::build(form),
+        size: [w, h],
+        cables: serde_json::from_str(cfg::get(form, "cables").unwrap_or("{}"))
+            .map_err(|e| format!("Cables: {e}"))?,
+    };
+    let simulated = cfg::get(form, "mode") == Some("simulate");
+    let samples = if simulated {
+        simulation(form)?
+    } else {
+        sampler.sample()
+    };
+    let empty = Descriptions::default();
+    let d = if simulated {
+        &empty
+    } else {
+        &sampler.descriptions
+    };
+    for &source in page::SOURCES {
+        let (id, _, unit) = source.display();
+        let (value, device) = match source {
+            Source::Cpu => (samples.cpu, None),
+            Source::Ram => (samples.ram, None),
+            Source::Gpu => (samples.gpu, d.gpu.as_ref()),
+            Source::Battery => (samples.battery_charge, d.battery.as_ref()),
+            Source::Upload => (samples.upload, d.interface.as_ref()),
+            Source::Download => (samples.download, d.interface.as_ref()),
+            Source::Temperature => (samples.temperature, d.temperature.as_ref()),
+        };
+        let mut text = reading(value, unit);
+        if source == Source::Battery
+            && let Some(state) = samples.battery_state
+        {
+            text.push_str(match state {
+                BatteryState::NoBattery => " · NO_BATTERY",
+                BatteryState::Plugged => " · PLUGGED",
+                BatteryState::OnBattery => " · ON_BATTERY",
+            });
+        }
+        if let Some(device) = device {
+            text.push_str(&format!(" · {device}"));
+        }
+        fragment.readings.push((id.into(), text));
+    }
+    let r = bindings::resolve(&project, &samples)?;
+    for (path, result) in r.cables {
+        let (key, label, _) = project.cables[&path].source.display();
+        let input = &fragment.readings.iter().find(|(k, _)| k == key).unwrap().1;
+        let value = match result.reason {
+            Some(Fallback::Inactive) => "inactive branch · Design".into(),
+            Some(Fallback::Unavailable) => "unavailable · Design".into(),
+            None => {
+                let v = result.mapped.expect("a resolved mapping");
+                let unit = if path.ends_with(".spin_rpm") {
+                    " RPM"
+                } else if path.ends_with(".bpm") {
+                    " BPM"
+                } else if path.ends_with(".angle") {
+                    "°"
+                } else {
+                    ""
+                };
+                format!(
+                    "{}{unit}",
+                    v.as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| v.to_string())
+                )
+            }
+        };
+        fragment
+            .connections
+            .push((format!("{label} · {input}"), path, value));
+    }
+    bgsvg::render_to_string(&r.scene.to_string(), w, h).map_err(|e| e.to_string())
+}
+
+fn preview(form: &Form, sampler: &mut Sampler) -> Reply {
+    let patch = cfg::get(form, "view") == Some("patch");
+    let mut fragment = Preview {
+        svg: String::new(),
+        error: String::new(),
+        readings: vec![],
+        connections: vec![],
+        patch,
+    };
+    match if patch {
+        patch_preview(form, sampler, &mut fragment)
+    } else {
+        render(form)
+    } {
+        Ok(svg) => fragment.svg = svg,
+        Err(e) => fragment.error = e,
+    }
+    let reply = Reply::html(fragment.render().expect("preview renders"));
+    if fragment.error.is_empty() {
+        reply
+    } else {
+        reply.with("HX-Reswap", "none")
     }
 }
 
@@ -212,7 +347,13 @@ fn download(form: &Form, theme: &'static str, dir: Option<PathBuf>) -> Reply {
     }
 }
 
-pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Reply {
+fn route(
+    method: &Method,
+    url: &str,
+    body: &str,
+    cookie: Option<&str>,
+    sampler: &mut Sampler,
+) -> Reply {
     // The window is opened on `/?<the build's store name>`, so that a WebKit
     // cache entry from an older build cannot answer for this one. That key
     // belongs to the cache and to nothing else: routing is on the path, or
@@ -223,6 +364,11 @@ pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Re
         (Method::Get, "/styles.css") => {
             Reply::new(200, "text/css; charset=utf-8", STYLES.to_string())
         }
+        (Method::Get, "/patch.js") => Reply::new(
+            200,
+            "text/javascript; charset=utf-8",
+            include_str!("../assets/patch.js").into(),
+        ),
         (Method::Get, "/htmx.min.js") => {
             Reply::new(200, "text/javascript; charset=utf-8", HTMX.to_string())
         }
@@ -231,7 +377,7 @@ pub fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Re
         // config -- which is all the live preview was doing anyway -- instead
         // of changing a palette nobody asked about.
         (Method::Post, "/") => page(Some(&cfg::parse(body)), theme_of(cookie), String::new()),
-        (Method::Post, "/preview") => preview(&cfg::parse(body)),
+        (Method::Post, "/preview") => preview(&cfg::parse(body), sampler),
         (Method::Post, "/theme") => {
             let form = cfg::parse(body);
             // the button names the theme it produces, so this is normally a
@@ -270,12 +416,13 @@ fn main() {
     eprintln!("wallpaper-studio-ui: http://127.0.0.1:{port}/");
     // ponytail: one request at a time. A second window would wait its turn;
     // the upgrade is tiny_http's own thread pool.
+    let mut sampler = Sampler::default();
     for request in server.incoming_requests() {
-        serve(request);
+        serve(request, &mut sampler);
     }
 }
 
-fn serve(mut request: Request) {
+fn serve(mut request: Request, sampler: &mut Sampler) {
     let mut body = String::new();
     request.as_reader().read_to_string(&mut body).ok();
     let cookie = request
@@ -283,7 +430,13 @@ fn serve(mut request: Request) {
         .iter()
         .find(|h| h.field.equiv("Cookie"))
         .map(|h| h.value.as_str().to_owned());
-    let reply = route(request.method(), request.url(), &body, cookie.as_deref());
+    let reply = route(
+        request.method(),
+        request.url(),
+        &body,
+        cookie.as_deref(),
+        sampler,
+    );
     let mut response = Response::from_string(reply.body).with_status_code(reply.status);
     for (k, v) in reply.headers {
         // add_header overwrites Content-Type rather than duplicating it, so
@@ -298,6 +451,10 @@ fn serve(mut request: Request) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Reply {
+        super::route(method, url, body, cookie, &mut Sampler::default())
+    }
 
     fn get(url: &str) -> Reply {
         route(&Method::Get, url, "", None)
@@ -418,6 +575,61 @@ mod tests {
 &background.trihex.image=NONE&icon=hexatri&icon.hexatri.motion=ROTATE\
 &overlay.matrix.angle=0\
 &overlay.matrix.color=%23395e53&res=1080p&res-custom=";
+
+    const PATCH_DESIGN: &str = "icon=punk&icon.punk.rider.spin_rpm=6";
+    const PATCH: &str = r#"view=patch&mode=simulate&sim-cpu=50&cables={"icon.punk.rider.spin_rpm":{"source":"cpu","map":{"kind":"range","out":[2,24]}}}"#;
+
+    #[test]
+    fn patch_preview_resolves_a_simulated_cable_and_unplugs_to_design() {
+        let connected = post("/preview", &format!("{PATCH_DESIGN}&{PATCH}"));
+        assert!(connected.body.contains("CPU · 50%"));
+        assert!(connected.body.contains("13 RPM"));
+        let unplugged = post(
+            "/preview",
+            &format!("{PATCH_DESIGN}&view=patch&cables={{}}"),
+        );
+        assert!(
+            unplugged
+                .body
+                .contains(&render(&cfg::parse(PATCH_DESIGN)).unwrap())
+        );
+        assert!(
+            !connected
+                .body
+                .contains(&render(&cfg::parse(PATCH_DESIGN)).unwrap())
+        );
+    }
+
+    #[test]
+    fn patch_export_always_writes_the_design_render() {
+        let dir = scratch("patch-export");
+        let expected = render(&cfg::parse(PATCH_DESIGN)).unwrap();
+        for extra in ["", PATCH] {
+            download(
+                &cfg::parse(&format!("{PATCH_DESIGN}&{extra}")),
+                "",
+                Some(dir.clone()),
+            );
+        }
+        assert_eq!(names(&dir).len(), 2);
+        for name in names(&dir) {
+            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn patch_theme_round_trip_retains_editor_state() {
+        let r = post("/theme", &format!("{PATCH_DESIGN}&{PATCH}&theme=dark"));
+        assert!(r.body.contains("value=\"patch\" checked"));
+        assert!(r.body.contains("name=\"sim-cpu\" value=\"50\""));
+        assert!(r.body.contains("name=\"cables\""));
+        assert!(
+            get("/patch.js")
+                .headers
+                .iter()
+                .any(|(k, v)| *k == "Content-Type" && v.starts_with("text/javascript"))
+        );
+    }
 
     #[test]
     fn a_preview_is_an_svg_and_a_silent_banner() {

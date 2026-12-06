@@ -1,0 +1,158 @@
+// The only saved patch state is the hidden cables field. Mapping math and
+// whole-scene validation stay on the preview route; inputs here edit a draft.
+document.addEventListener('DOMContentLoaded', () => {
+  const $ = id => document.getElementById(id);
+  const source = $('source'), socket = $('socket'), mapping = $('mapping');
+  const stage = $('stage'), simulation = $('simulation');
+  const states = ['ON_BATTERY', 'PLUGGED', 'NO_BATTERY'];
+  const cables = JSON.parse($('cables').value);
+  let draft;
+
+  function button(parent, text, click) {
+    const el = document.createElement('button');
+    el.type = 'button'; el.textContent = text; el.onclick = click;
+    parent.append(el);
+    return el;
+  }
+  function field(parent, title, el) {
+    const label = document.createElement('label');
+    label.append(title, el); parent.append(label);
+    // An unfinished mapping is not part of a theme or Design export submit.
+    el.setAttribute('form', 'unsaved-mapping');
+    return el;
+  }
+  function number(parent, title, value, change, attrs = {}) {
+    const el = document.createElement('input');
+    Object.assign(el, {type: 'number', required: true, step: 'any', value}, attrs);
+    el.oninput = () => { el.setCustomValidity(''); change(el.valueAsNumber); };
+    return field(parent, title, el);
+  }
+  function choice(parent, title, options, value, change) {
+    const el = document.createElement('select');
+    for (const option of options) el.add(new Option(option, option));
+    el.value = value; el.onchange = () => change(el.value);
+    return field(parent, title, el);
+  }
+  function output(parent, title, value, change) {
+    const spec = socket.selectedOptions[0].dataset;
+    if (spec.kind === 'range') {
+      return number(parent, title, value, change, {min: spec.min, max: spec.max, step: spec.step});
+    }
+    if (spec.kind === 'threshold') {
+      return choice(parent, title, spec.choices.split(' '), value, v =>
+        change(v === 'true' ? true : v === 'false' ? false : v));
+    }
+    const el = document.createElement('input');
+    const alpha = spec.default.length === 9;
+    Object.assign(el, alpha ? {type: 'text', pattern: '#[0-9A-Fa-f]{8}', required: true} : {type: 'color'});
+    el.value = value; el.oninput = () => change(el.value);
+    return field(parent, title + (alpha ? ' (#RRGGBBAA)' : ''), el);
+  }
+  function newCable(spec) {
+    const kind = spec.kind;
+    const values = spec.choices.split(' ').map(v => v === 'false' ? false : v === 'true' ? true : v);
+    const map = kind === 'range' ? {kind, out: [+spec.min, +spec.max]} : {
+      kind, stops: kind === 'threshold' ? [{at: 0, value: values[0]}, {at: 0.5, value: values[1]}] :
+        [{at: 0, value: spec.default}, {at: 1, value: spec.default.length === 9 ? '#ffffffff' : '#ffffff'}]
+    };
+    const cable = {source: source.value, map};
+    if (source.value === 'temperature') cable.bounds = [40, 85];
+    if (['upload', 'download'].includes(source.value)) cable.bounds = [0, 100];
+    return cable;
+  }
+  function selectCable() {
+    const existing = cables[socket.value];
+    draft = existing?.source === source.value ? JSON.parse(JSON.stringify(existing)) : newCable(socket.selectedOptions[0].dataset);
+    $('incoming').textContent = existing ? `Connected to ${existing.source}.` : 'Unplugged · uses Design.';
+    $('socket-label').textContent = socket.selectedOptions[0].dataset.label;
+    $('disconnect').hidden = !existing;
+    $('connect').textContent = !existing ? 'Connect' : existing.source === source.value ? 'Update mapping' : 'Replace';
+    for (const opt of socket.options) opt.textContent = opt.value + (cables[opt.value] ? ` ← ${cables[opt.value].source}` : '');
+    edit();
+  }
+  function edit() {
+    mapping.replaceChildren();
+    if (draft.bounds) {
+      const temp = source.value === 'temperature';
+      const unit = temp ? '°C' : 'Mbit/s';
+      const presets = temp ? [[40,85],[30,100]] : [[0,10],[0,100],[0,1000]];
+      const names = presets.map(([a,b]) => `${a}–${b} ${unit}`);
+      choice(mapping, 'Input preset', ['Custom', ...names], names[presets.findIndex(p => p.every((v,i) => draft.bounds[i] === v))] || 'Custom', name => {
+        if (names.includes(name)) { draft.bounds = presets[names.indexOf(name)]; edit(); }
+      });
+      draft.bounds.forEach((v,i) => number(mapping, `Input ${i ? 'max' : 'min'} (${unit})`, v, n => {
+        draft.bounds[i] = n; mapping.querySelector('select').value = 'Custom';
+      }));
+    }
+    const map = draft.map;
+    if (map.kind === 'range') {
+      map.out.forEach((v,i) => output(mapping, `Output ${i ? 'end' : 'start'}`, v, n => map.out[i] = n));
+    } else {
+      const ramp = map.kind === 'color_ramp';
+      map.stops.forEach((stop,i) => {
+        number(mapping, `Stop ${i+1} position (0–1)`, stop.at, n => stop.at = n,
+          {min: 0, max: 1, readOnly: !ramp && i === 0});
+        output(mapping, `Stop ${i+1} value`, stop.value, v => stop.value = v);
+        if (map.stops.length > (ramp ? 2 : 1) && (ramp || i > 0)) {
+          button(mapping, `Remove stop ${i+1}`, () => { map.stops.splice(i,1); edit(); });
+        }
+      });
+      button(mapping, 'Add stop', () => {
+        const last = map.stops.at(-1), at = last.at < 1 ? 1 : (map.stops.at(-2).at + 1) / 2;
+        map.stops.splice(last.at < 1 ? map.stops.length : -1, 0, {at, value: last.value}); edit();
+      });
+    }
+    if (source.value === 'battery') {
+      const overrides = draft.overrides ||= {};
+      for (const state of states) {
+        const check = document.createElement('input'); check.type = 'checkbox'; check.checked = state in overrides;
+        field(mapping, `Override ${state}`, check);
+        check.onchange = () => {
+          if (check.checked) overrides[state] = map.out?.[0] ?? map.stops[0].value;
+          else delete overrides[state];
+          edit(); mapping.querySelectorAll('input[type=checkbox]')[states.indexOf(state)].focus();
+        };
+        if (check.checked) output(mapping, `${state} value`, overrides[state], v => overrides[state] = v);
+      }
+    }
+  }
+  function save() {
+    $('cables').value = JSON.stringify(cables); selectCable(); refresh();
+  }
+  $('connect').onclick = () => {
+    for (const el of mapping.querySelectorAll('input')) {
+      el.setCustomValidity(''); if (!el.reportValidity()) return;
+    }
+    const bounds = draft.bounds, stops = draft.map.stops;
+    const badStop = stops?.findIndex((s,i) => i && s.at <= stops[i-1].at);
+    if (bounds && bounds[0] >= bounds[1] || badStop >= 0) {
+      const el = badStop >= 0 ? Array.from(mapping.querySelectorAll('input[type=number]')).find(e => e.parentNode.textContent.startsWith(`Stop ${badStop+1} position`)) : mapping.querySelector('input');
+      el.setCustomValidity('Input bounds and stop positions must be strictly increasing.'); el.reportValidity(); return;
+    }
+    cables[socket.value] = draft; save();
+  };
+  $('disconnect').onclick = () => { delete cables[socket.value]; save(); };
+  source.onchange = socket.onchange = selectCable;
+
+  function simControls() {
+    simulation.disabled = simulation.hidden = $('mode').value !== 'simulate';
+    $('sim-battery').disabled = $('sim-state').value === 'NO_BATTERY';
+  }
+  $('mode').onchange = () => {
+    if ($('mode').value === 'live') {
+      for (const el of simulation.querySelectorAll('input')) el.value = '';
+      $('sim-state').value = 'ON_BATTERY';
+    }
+    simControls(); refresh();
+  };
+  simulation.oninput = () => { simControls(); refresh(); };
+  function refresh() { htmx.trigger(stage, 'patch-preview'); }
+  $('views').onchange = refresh;
+  selectCable(); simControls();
+  if ($('patch-view').checked) refresh();
+  // #stage is also the htmx request owner for user edits. Don't queue polls
+  // behind slow renders, or continue sampling in Design or a background tab.
+  setInterval(() => {
+    if ($('patch-view').checked && !document.hidden && !stage.classList.contains('htmx-request')) refresh();
+  }, 1000);
+});

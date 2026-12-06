@@ -3,3 +3,11 @@
    output, not anything a reader typed. #}
 {{ svg|safe }}
 <p id="error" role="alert" hx-swap-oob="true"{% if error.is_empty() %} hidden{% endif %}>{{ error }}</p>
+{% if patch %}
+{% for (id,text) in readings %}<dd id="reading-{{ id }}" hx-swap-oob="true">{{ text }}</dd>{% endfor %}
+<div id="routes" hx-swap-oob="true">
+{% if !error.is_empty() %}<p>Preview held at the last valid scene.</p>{% else if connections.is_empty() %}<p>No cables connected.</p>{% endif %}
+{% for (source,path,result) in connections %}
+<div class="cable"><span>{{ source }}</span><svg aria-hidden="true" viewBox="0 0 64 16" preserveAspectRatio="none"><path d="M1 4 C32 4 32 12 63 12"/></svg><span>{{ path }} <strong>{{ result }}</strong></span></div>
+{% endfor %}</div>
+{% endif %}

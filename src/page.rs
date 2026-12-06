@@ -1,6 +1,7 @@
 //! The view model. Every control is resolved to exactly what the template
 //! prints, so the template branches on a variant and never computes.
 
+use crate::bindings::Source;
 use crate::cfg::{Form, follow_key, get, with_alpha};
 use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use askama::Template;
@@ -267,9 +268,116 @@ pub fn controls(form: Option<&Form>) -> Vec<Control> {
         .collect()
 }
 
+pub const SOURCES: &[Source] = &[
+    Source::Cpu,
+    Source::Ram,
+    Source::Gpu,
+    Source::Battery,
+    Source::Upload,
+    Source::Download,
+    Source::Temperature,
+];
+
+impl Source {
+    pub fn display(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Cpu => ("cpu", "CPU", "%"),
+            Self::Ram => ("ram", "RAM", "%"),
+            Self::Gpu => ("gpu", "GPU", "%"),
+            Self::Battery => ("battery", "Battery", "%"),
+            Self::Upload => ("upload", "Upload", " Mbit/s"),
+            Self::Download => ("download", "Download", " Mbit/s"),
+            Self::Temperature => ("temperature", "Temperature", " °C"),
+        }
+    }
+}
+
+pub struct Socket {
+    path: &'static str,
+    label: &'static str,
+    kind: &'static str,
+    choices: String,
+    min: i64,
+    max: i64,
+    default: String,
+    step: &'static str,
+}
+
+pub struct Patch {
+    open: bool,
+    simulated: bool,
+    state: String,
+    cables: String,
+    sockets: Vec<Socket>,
+    sources: Vec<(&'static str, &'static str, &'static str, String)>,
+}
+
+pub fn patch(f: &Form) -> Patch {
+    let sockets = FIELDS
+        .iter()
+        .filter(|f| f.bindable())
+        .map(|field| {
+            let (label, kind, choices, min, max, default) = match field {
+                Field::Number {
+                    label,
+                    min,
+                    max,
+                    def,
+                    ..
+                } => (label, "range", String::new(), *min, *max, def.to_string()),
+                Field::Color { label, def, .. } => {
+                    (label, "color_ramp", String::new(), 0, 0, def.to_string())
+                }
+                Field::Flag { label, .. } => (
+                    label,
+                    "threshold",
+                    "false true".into(),
+                    0,
+                    0,
+                    "false".into(),
+                ),
+                Field::Enum {
+                    label, values, def, ..
+                } => (label, "threshold", values.join(" "), 0, 0, def.to_string()),
+                _ => unreachable!("structural controls are not sockets"),
+            };
+            Socket {
+                path: field.path(),
+                label,
+                kind,
+                choices,
+                min,
+                max,
+                default,
+                step: if field.integral() { "1" } else { "any" },
+            }
+        })
+        .collect();
+    Patch {
+        open: get(f, "view") == Some("patch"),
+        simulated: get(f, "mode") == Some("simulate"),
+        state: get(f, "sim-state").unwrap_or("ON_BATTERY").into(),
+        cables: get(f, "cables").unwrap_or("{}").into(),
+        sockets,
+        sources: SOURCES
+            .iter()
+            .map(|source| {
+                let (id, label, unit) = source.display();
+                (
+                    id,
+                    label,
+                    unit,
+                    get(f, &format!("sim-{id}")).unwrap_or("").to_owned(),
+                )
+            })
+            .collect(),
+    }
+}
+
 #[derive(Template)]
 #[template(path = "page.html")]
 pub struct Page {
+    pub patch: Patch,
     /// "dark", "light", or "" when no cookie has been set yet
     pub theme: &'static str,
     pub controls: Vec<Control>,
@@ -290,6 +398,9 @@ pub struct Page {
 #[derive(Template)]
 #[template(path = "preview.html")]
 pub struct Preview {
+    pub readings: Vec<(String, String)>,
+    pub connections: Vec<(String, String, String)>,
+    pub patch: bool,
     pub svg: String,
     pub error: String,
 }
@@ -424,6 +535,9 @@ mod tests {
     #[test]
     fn the_error_banner_shows_and_escapes_what_the_renderer_said() {
         let html = Preview {
+            readings: vec![],
+            connections: vec![],
+            patch: false,
             svg: "<svg/>".into(),
             error: "rejected <script>".into(),
         }
@@ -441,6 +555,7 @@ mod tests {
     /// The first-GET page, with this theme and this render.
     fn render_page(theme: &'static str, svg: &str) -> String {
         Page {
+            patch: patch(&Form::new()),
             theme,
             controls: controls(None),
             resolutions: &bgsvg::params::RESOLUTIONS,
