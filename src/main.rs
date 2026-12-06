@@ -6,6 +6,7 @@ pub mod bindings;
 mod cfg;
 mod page;
 mod schema;
+pub mod signals;
 
 use askama::Template;
 use cfg::Form;
