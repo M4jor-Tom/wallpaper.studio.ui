@@ -205,20 +205,32 @@ impl Mapping {
         }
     }
 
-    fn apply(&self, field: &Field, t: f64) -> Value {
+    fn apply(&self, field: &Field, x: f64, bounds: [f64; 2]) -> Value {
         match self {
             Self::Range { out: [a, b] } => {
-                let n = a + (b - a) * t;
+                let [lo, hi] = bounds;
+                let span = hi - lo;
+                let scaled = (x.clamp(lo, hi) - lo) * (b - a);
+                // Divide last: normalizing 58/100 first loses the 14.5 tie on 0–25 RPM.
+                let n = if scaled.is_normal() && span.is_finite() {
+                    a + scaled / span
+                } else {
+                    a + fraction(x, bounds) * (b - a)
+                };
                 if field.integral() {
                     json!(n.round() as i64)
                 } else {
                     json!(n)
                 }
             }
-            Self::Threshold { stops } => stops[stops.partition_point(|s| s.at <= t) - 1]
-                .value
-                .clone(),
+            Self::Threshold { stops } => {
+                let t = fraction(x, bounds);
+                stops[stops.partition_point(|s| s.at <= t) - 1]
+                    .value
+                    .clone()
+            }
             Self::ColorRamp { stops } => {
+                let t = fraction(x, bounds);
                 let end = stops.partition_point(|s| s.at <= t);
                 if end == 0 {
                     return json!(stops[0].value);
@@ -287,7 +299,7 @@ fn resolve_one(
     let (mapped, reason) = if cfg::visible(field, selectors) {
         let mapped = battery_state
             .and_then(|s| cable.overrides.get(&s).cloned())
-            .or_else(|| reading.map(|x| cable.map.apply(field, fraction(x, bounds))));
+            .or_else(|| reading.map(|x| cable.map.apply(field, x, bounds)));
         let reason = mapped.is_none().then_some(Fallback::Unavailable);
         (mapped, reason)
     } else {
@@ -370,6 +382,41 @@ mod tests {
     }
     fn threshold(value: Value) -> Value {
         json!({"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":value}]}})
+    }
+
+    #[test]
+    fn cpu_to_rpm_rounds_the_mapped_midpoint_once() {
+        let p = project(
+            json!({"icon":{"punk":{}}}),
+            json!({(SPIN):range("cpu",[0,25])}),
+        );
+        for (cpu, rpm) in [(57.99, 14), (58.0, 15), (58.01, 15)] {
+            let sample = Samples {
+                cpu: Some(cpu),
+                ..Default::default()
+            };
+            assert_eq!(
+                resolve(&p, &sample).unwrap().scene["icon"]["punk"]["rider"]["spin_rpm"],
+                rpm
+            );
+        }
+    }
+
+    #[test]
+    fn extreme_finite_input_bounds_keep_their_midpoint() {
+        for (bounds, midpoint) in [([-f64::MAX, f64::MAX], 0.), ([0., f64::MAX], f64::MAX / 2.)] {
+            let mut cable = range("temperature", [0, 30]);
+            cable["bounds"] = json!(bounds);
+            let p = project(json!({"icon":{"punk":{}}}), json!({(SPIN):cable}));
+            let sample = Samples {
+                temperature: Some(midpoint),
+                ..Default::default()
+            };
+            assert_eq!(
+                resolve(&p, &sample).unwrap().cables[SPIN].mapped,
+                Some(json!(15))
+            );
+        }
     }
 
     #[test]
