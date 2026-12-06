@@ -389,7 +389,7 @@ fn route(
                 }
                 result => result.map_err(|e| e.to_string()).and_then(|p| {
                     bindings::resolve(&p, &Samples::default())?;
-                    Ok(desktop::editor_form(&p))
+                    desktop::editor_form(&p).map_err(|e| e.to_string())
                 }),
             };
             match loaded {

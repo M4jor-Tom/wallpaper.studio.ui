@@ -2,6 +2,7 @@
 use crate::bindings::{self, Project, Samples};
 use crate::cfg::{self, Form};
 use crate::schema::{FIELDS, Field};
+use serde::Deserialize;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -101,11 +102,17 @@ pub fn notify_plugin() -> String {
     }
 }
 
-pub fn editor_form(p: &Project) -> Form {
+pub fn editor_form(p: &Project) -> serde_json::Result<Form> {
+    // Let the generator decode protobuf JSON (numeric enums, quoted numbers,
+    // field aliases). Its serializer gives the form one spelling per value.
+    let design = serde_json::to_value(bgsvg::params::Parameters::deserialize(&p.design)?)?;
     let mut form = Form::new();
     for field in FIELDS {
         let path = field.path();
-        let node = cfg::at_path(&p.design, path);
+        let node = cfg::at_path(&design, path);
+        // Proto3 omits default scalars when serialized. Keep an explicitly
+        // supplied zero/default distinct from an absent control where valid.
+        let supplied = || cfg::at_path(&p.design, path).is_some_and(|v| !v.is_null());
         let value = match field {
             Field::Choice { branches, .. } => node
                 .and_then(|v| branches.iter().find(|b| v[**b].is_object()))
@@ -129,8 +136,16 @@ pub fn editor_form(p: &Project) -> Form {
                 }
                 color.map(|v| v.chars().take(7).collect())
             }
-            Field::Enum { .. } => node.and_then(|v| v.as_str()).map(str::to_owned),
-            Field::Number { .. } => node.map(ToString::to_string),
+            Field::Enum { def, .. } => node
+                .and_then(|v| v.as_str())
+                .or_else(|| supplied().then_some(*def))
+                .map(str::to_owned),
+            // BPM zero means generator default and is outside the input range:
+            // leave it blank. Optional spin zero survives protobuf serialization.
+            Field::Number { min, .. } => node
+                .and_then(|v| v.as_f64())
+                .map(|n| n.to_string())
+                .or_else(|| (*min == 0 && supplied()).then(|| "0".into())),
         };
         if let Some(value) = value {
             form.push((path.into(), value));
@@ -164,7 +179,7 @@ pub fn editor_form(p: &Project) -> Form {
             .iter()
             .map(|m| ("mood".into(), m.as_str().into())),
     );
-    form
+    Ok(form)
 }
 
 #[cfg(test)]
@@ -194,7 +209,7 @@ mod tests {
         }))
         .unwrap();
         save_project(&active, &original).unwrap();
-        let form = editor_form(&load(&active).unwrap());
+        let form = editor_form(&load(&active).unwrap()).unwrap();
         assert_eq!(cfg::get(&form, spin), Some("7"));
         save_project(&active, &project(&form).unwrap()).unwrap();
         let resolved = bindings::resolve(&load(&active).unwrap(), &Samples::default()).unwrap();
@@ -210,7 +225,7 @@ mod tests {
         let mut p = project(&cfg::parse("overlay.matrix=on")).unwrap();
         for color in ["#80000040", "#800000"] {
             p.design["overlay"]["matrix"] = serde_json::json!({"angle":11.25, "color":color});
-            let form = editor_form(&p);
+            let form = editor_form(&p).unwrap();
             let matrix = &cfg::build(&form)["overlay"]["matrix"];
             assert_eq!(matrix["color"], color);
             assert_eq!(matrix["angle"], 11.25);
@@ -219,6 +234,26 @@ mod tests {
                 bgsvg::render_to_string(&p.design.to_string(), p.size[0], p.size[1]).unwrap()
             );
             assert_eq!(project(&form).unwrap().design, p.design);
+        }
+    }
+
+    #[test]
+    fn desktop_reopens_decoded_enums_and_numbers_including_default_bpm() {
+        let mut p = project(&cfg::parse("icon=punk")).unwrap();
+        for (rpm, display) in [("7", "7"), ("0", "0")] {
+            p.design = serde_json::json!({"background":{"trihex":{"motion":1,"image":0}},
+                "seed":"0", "icon":{"punk":{"rider":{"spinRpm":rpm,"bpm":0}}}});
+            let form = editor_form(&p).unwrap();
+            assert_eq!(cfg::get(&form, "background.trihex.motion"), Some("SCAN"));
+            assert_eq!(cfg::get(&form, "icon.punk.rider.spin_rpm"), Some(display));
+            assert_eq!(cfg::get(&form, "icon.punk.rider.bpm"), Some(""));
+            assert_eq!(cfg::get(&form, "background.trihex.image"), Some("NONE"));
+            assert_eq!(cfg::get(&form, "seed"), Some("0"));
+            let reapplied = project(&form).unwrap();
+            assert!(cfg::at_path(&reapplied.design, "icon.punk.rider.bpm").is_none());
+            let render =
+                |p: &Project| bgsvg::render_to_string(&p.design.to_string(), 640, 360).unwrap();
+            assert_eq!(render(&p), render(&reapplied));
         }
     }
 
@@ -247,7 +282,7 @@ mod tests {
             fs::metadata(&active).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let restored = editor_form(&load(&active).unwrap());
+        let restored = editor_form(&load(&active).unwrap()).unwrap();
         assert_eq!(cfg::get(&restored, "icon"), Some("park"));
         assert_eq!(cfg::get(&restored, "icon.park.rider.spin_rpm"), Some(""));
         assert!(cfg::get(&restored, "icon.park.beanie.follow").is_some());
