@@ -32,6 +32,8 @@
       </header>
       <main>
         <form id="cfg" method="post">
+          <input type="hidden" name="token" value="{{ token }}">
+          {% if !desktop_status.is_empty() %}<p id="desktop-status" role="status">{{ desktop_status }}</p>{% endif %}
           {% if !export_error.is_empty() %}<p id="export-error" role="alert">{{ export_error }}</p>{% endif %}
           <p id="error" role="alert"{% if error.is_empty() %} hidden{% endif %}>{{ error }}</p>
           <fieldset class="seg" id="views"><legend>Workspace</legend><div class="seg-track">
@@ -91,9 +93,10 @@
             </div>
             <div class="row">
               <label for="res-custom">Custom size</label>
-              <input type="text" id="res-custom" name="res-custom" placeholder="WIDTHxHEIGHT" autocomplete="off" value="{{ res_custom }}" />
+              <input type="text" id="res-custom" name="res-custom" title="1–32768 pixels per side, maximum aspect ratio 64:1" placeholder="WIDTHxHEIGHT" autocomplete="off" value="{{ res_custom }}" />
             </div>
             <button type="submit" id="dl-svg" formaction="/download.svg">Export Design SVG</button>
+            <button type="submit" id="apply" formaction="/apply">Apply to desktop</button>
             {% if !saved.is_empty() %}<p id="saved" role="status">Saved to {{ saved }}</p>{% endif %}
           </section>
         </form>

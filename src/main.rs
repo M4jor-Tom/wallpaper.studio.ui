@@ -3,21 +3,33 @@
 
 pub mod bindings;
 mod cfg;
+mod desktop;
+mod frames;
 mod page;
 mod schema;
 pub mod signals;
 
 use askama::Template;
-use bindings::{BatteryState, Fallback, Project, Samples, Source};
+use bindings::{BatteryState, Fallback, Samples, Source};
 use cfg::Form;
 use page::{Page, Preview, controls};
 use signals::{Descriptions, Sampler};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const STYLES: &str = include_str!("../assets/styles.css");
 const HTMX: &str = include_str!("../assets/htmx.min.js");
+
+// All windows served by this process share its lifetime, not a saved secret.
+static TOKEN: LazyLock<String> = LazyLock::new(|| {
+    let mut bytes = [0; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .expect("session entropy");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+});
 
 pub struct Reply {
     pub status: u16,
@@ -72,7 +84,9 @@ fn resolve(form: &Form) -> Result<(u32, u32), String> {
     let custom = cfg::get(form, "res-custom").unwrap_or("");
     let preset = cfg::get(form, "res").unwrap_or(bgsvg::params::RESOLUTIONS[0].0);
     let spec = if custom.is_empty() { preset } else { custom };
-    bgsvg::params::parse_res(spec).map_err(|e| e.to_string())
+    let (w, h) = bgsvg::params::parse_res(spec).map_err(|e| e.to_string())?;
+    bindings::validate_size([w, h])?;
+    Ok((w, h))
 }
 
 fn render(form: &Form) -> Result<String, String> {
@@ -101,6 +115,8 @@ fn view(form: Option<&Form>, theme: &'static str, export_error: String) -> Page 
         Err(e) => (String::new(), e),
     };
     Page {
+        token: &TOKEN,
+        desktop_status: String::new(),
         patch: page::patch(f),
         theme,
         controls: controls(form),
@@ -175,14 +191,8 @@ fn patch_preview(
     sampler: &mut Sampler,
     fragment: &mut Preview,
 ) -> Result<String, String> {
-    let (w, h) = resolve(form)?;
-    let project = Project {
-        version: 1,
-        design: cfg::build(form),
-        size: [w, h],
-        cables: serde_json::from_str(cfg::get(form, "cables").unwrap_or("{}"))
-            .map_err(|e| format!("Cables: {e}"))?,
-    };
+    let project = desktop::project(form)?;
+    let [w, h] = project.size;
     let simulated = cfg::get(form, "mode") == Some("simulate");
     let samples = if simulated {
         simulation(form)?
@@ -348,12 +358,19 @@ fn download(form: &Form, theme: &'static str, dir: Option<PathBuf>) -> Reply {
     }
 }
 
+fn desktop_page(form: Option<&Form>, theme: &'static str, message: String) -> Reply {
+    let mut v = view(form, theme, String::new());
+    v.desktop_status = message;
+    Reply::html(v.render().expect("the page template renders"))
+}
+
 fn route(
     method: &Method,
     url: &str,
     body: &str,
     cookie: Option<&str>,
     sampler: &mut Sampler,
+    active: Option<&Path>,
 ) -> Reply {
     // The window is opened on `/?<the build's store name>`, so that a WebKit
     // cache entry from an older build cannot answer for this one. That key
@@ -361,7 +378,35 @@ fn route(
     // every window nix run opens would be a 404.
     let path = url.split_once('?').map_or(url, |(p, _)| p);
     match (method, path) {
-        (Method::Get, "/") => page(None, theme_of(cookie), String::new()),
+        (Method::Get, "/") => {
+            let theme = theme_of(cookie);
+            let Some(path) = active else {
+                return page(None, theme, String::new());
+            };
+            let loaded = match desktop::load(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return page(None, theme, String::new());
+                }
+                result => result.map_err(|e| e.to_string()).and_then(|p| {
+                    bindings::resolve(&p, &Samples::default())?;
+                    Ok(desktop::editor_form(&p))
+                }),
+            };
+            match loaded {
+                Ok(form) => page(Some(&form), theme, String::new()),
+                Err(e) => desktop_page(None, theme, format!("Could not reopen applied scene: {e}")),
+            }
+        }
+        (Method::Post, "/apply") => {
+            let form = cfg::parse(body);
+            let result = desktop::project(&form)
+                .and_then(|p| desktop::save_project(active.ok_or("no config directory")?, &p));
+            let message = match result {
+                Ok(()) => desktop::notify_plugin(),
+                Err(e) => format!("Not saved: {e}"),
+            };
+            desktop_page(Some(&form), theme_of(cookie), message)
+        }
         (Method::Get, "/styles.css") => {
             Reply::new(200, "text/css; charset=utf-8", STYLES.to_string())
         }
@@ -411,7 +456,12 @@ fn route(
     }
 }
 
-fn main() {
+fn main() -> std::io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--frames") {
+        return frames::run(
+            &desktop::active_path().ok_or_else(|| std::io::Error::other("no config directory"))?,
+        );
+    }
     let port = std::env::args()
         .skip_while(|a| a != "--port")
         .nth(1)
@@ -419,29 +469,67 @@ fn main() {
         .unwrap_or(5173);
     let server = Server::http(("127.0.0.1", port))
         .unwrap_or_else(|e| panic!("wallpaper-studio-ui: cannot listen on 127.0.0.1:{port}: {e}"));
-    eprintln!("wallpaper-studio-ui: http://127.0.0.1:{port}/");
+    let host = server.server_addr().to_string();
+    eprintln!("wallpaper-studio-ui: http://{host}/");
     // ponytail: one request at a time. A second window would wait its turn;
     // the upgrade is tiny_http's own thread pool.
+    let active = desktop::active_path();
     let mut sampler = Sampler::default();
     for request in server.incoming_requests() {
-        serve(request, &mut sampler);
+        serve(request, &mut sampler, &host, active.as_deref());
     }
+    Ok(())
 }
 
-fn serve(mut request: Request, sampler: &mut Sampler) {
+fn handle(
+    request: &mut Request,
+    sampler: &mut Sampler,
+    host: &str,
+    active: Option<&Path>,
+) -> Reply {
+    let header = |name: &'static str| {
+        let mut values = request.headers().iter().filter(|h| h.field.equiv(name));
+        let value = values.next()?.value.as_str();
+        values.next().is_none().then_some(value)
+    };
+    let forbidden = || Reply::new(403, "text/plain", "request refused".into());
+    if header("Host") != Some(host) {
+        return forbidden();
+    }
+    let cookie = header("Cookie").map(str::to_owned);
     let mut body = String::new();
-    request.as_reader().read_to_string(&mut body).ok();
-    let cookie = request
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv("Cookie"))
-        .map(|h| h.value.as_str().to_owned());
-    let reply = route(
+    if request.method() == &Method::Post {
+        if header("Origin") != Some(format!("http://{host}").as_str()) {
+            return forbidden();
+        }
+        if request
+            .as_reader()
+            .take(desktop::MAX_BYTES + 1)
+            .read_to_string(&mut body)
+            .is_err()
+            || body.len() as u64 > desktop::MAX_BYTES
+        {
+            return Reply::new(400, "text/plain", "invalid or oversized form".into());
+        }
+        let token = form_urlencoded::parse(body.as_bytes()).find(|(k, _)| k == "token");
+        if !token.is_some_and(|(_, v)| v == TOKEN.as_str()) {
+            return forbidden();
+        }
+    }
+    route(
         request.method(),
         request.url(),
         &body,
         cookie.as_deref(),
         sampler,
+        active,
+    )
+}
+
+fn serve(mut request: Request, sampler: &mut Sampler, host: &str, active: Option<&Path>) {
+    let reply = handle(&mut request, sampler, host, active).with(
+        "Content-Security-Policy",
+        "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
     );
     let mut response = Response::from_string(reply.body).with_status_code(reply.status);
     for (k, v) in reply.headers {
@@ -459,11 +547,75 @@ mod tests {
     use super::*;
 
     fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Reply {
-        super::route(method, url, body, cookie, &mut Sampler::default())
+        super::route(method, url, body, cookie, &mut Sampler::default(), None)
     }
 
     fn get(url: &str) -> Reply {
         route(&Method::Get, url, "", None)
+    }
+
+    #[test]
+    fn desktop_requests_require_the_session_host_origin_and_token() {
+        let host = "127.0.0.1:5173";
+        let origin = "http://127.0.0.1:5173";
+        let token = format!("token={}", TOKEN.as_str()).leak();
+        for (h, o, body, status) in [
+            (host, origin, &*token, 200),
+            ("other.invalid", origin, token, 403),
+            (host, "http://other.invalid", token, 403),
+            (host, "", token, 403),
+            (host, origin, "", 403),
+            (host, origin, "token=wrong", 403),
+        ] {
+            let mut r = tiny_http::TestRequest::new()
+                .with_method(Method::Post)
+                .with_path("/apply")
+                .with_body(body)
+                .with_header(Header::from_bytes("Host", h).unwrap());
+            if !o.is_empty() {
+                r = r.with_header(Header::from_bytes("Origin", o).unwrap());
+            }
+            // No config directory: even a regression cannot invoke a real plugin here.
+            let reply = handle(&mut r.into(), &mut Sampler::default(), host, None);
+            assert_eq!(reply.status, status);
+            if status == 200 {
+                assert!(reply.body.contains("Not saved: no config directory"));
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_custom_size_limits_are_checked_before_rendering() {
+        for size in ["1x1", "32768x512", "512x32768", "32768x32768"] {
+            assert!(resolve(&cfg::parse(&format!("res-custom={size}"))).is_ok());
+        }
+        for size in ["1x65", "65x1", "32769x32768", "32768x32769", "1x4294967295"] {
+            let body = format!("res-custom={size}");
+            // Fail before trying any render if the shared guard is missing.
+            assert!(resolve(&cfg::parse(&body)).is_err(), "{size}");
+            let dir = tempfile::tempdir().unwrap();
+            let active = dir.path().join("active.json");
+            for path in ["/preview", "/apply"] {
+                let r = super::route(
+                    &Method::Post,
+                    path,
+                    &body,
+                    None,
+                    &mut Sampler::default(),
+                    Some(&active),
+                );
+                assert!(
+                    r.body.contains("64:1") && !r.body.contains("<svg"),
+                    "{path}"
+                );
+            }
+            assert!(
+                download(&cfg::parse(&body), "", Some(dir.path().into()))
+                    .body
+                    .contains("64:1")
+            );
+            assert!(names(dir.path()).is_empty());
+        }
     }
 
     #[test]

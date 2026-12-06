@@ -57,6 +57,18 @@ Everything else -- `cargo run`, `cargo test`, `cargo clippy` -- runs inside
 that shell. Every path links the same `bgsvg` revision, the one `Cargo.lock`
 names, so none of them can render through a different module.
 
+**Apply to desktop** saves Design, resolution and cables in
+`$XDG_CONFIG_HOME/wallpaper.studio.bind/active.json` (`~/.config` by default).
+The editor reopens that scene on launch. Apply reports separately whether
+Noctalia accepted the request; saving and standalone export need no plugin.
+Simulation is never saved. Custom sizes allow 1–32768 pixels per side and an
+aspect ratio up to 64:1 in either orientation.
+
+`wallpaper-studio-ui --frames` streams changed renders as one JSON object
+with an `svg` string per line. It needs no editor or display. It picks up the
+next Apply while running; rejected scenes produce diagnostics on stderr,
+not replacement frames.
+
 ## The two layers
 
 | layer | holds |

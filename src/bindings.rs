@@ -323,13 +323,18 @@ fn resolve_one(
     })
 }
 
+pub fn validate_size([w, h]: [u32; 2]) -> Result<(), String> {
+    if w.min(h) == 0 || w.max(h) > 32768 || u64::from(w.max(h)) > 64 * u64::from(w.min(h)) {
+        return Err("size must be 1–32768 per side with aspect ratio at most 64:1".into());
+    }
+    Ok(())
+}
+
 pub fn resolve(project: &Project, samples: &Samples) -> Result<Resolved, String> {
     if project.version != 1 {
         return Err(format!("unsupported project version {}", project.version));
     }
-    if project.size.contains(&0) {
-        return Err("width and height must be non-zero".into());
-    }
+    validate_size(project.size)?;
     bgsvg::load(&project.design.to_string()).map_err(|e| format!("Design: {e}"))?;
     let selectors = selectors(&project.design);
     let mut scene = project.design.clone();

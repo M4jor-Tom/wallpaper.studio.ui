@@ -100,7 +100,11 @@
             in
             pkgs.writeShellApplication {
               inherit name;
-              text = windowed pkgs {
+              text = ''
+                if [[ "''${1:-}" == --frames ]]; then
+                  exec ${server}/bin/wallpaper-studio-ui "$@"
+                fi
+              '' + windowed pkgs {
                 inherit name port;
                 serve = "${server}/bin/wallpaper-studio-ui --port ${port}";
 

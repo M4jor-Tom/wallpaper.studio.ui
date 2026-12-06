@@ -1,0 +1,220 @@
+//! The applied document contains no session, preview or sensor state.
+use crate::bindings::{self, Project, Samples};
+use crate::cfg::{self, Form};
+use crate::schema::{FIELDS, Field};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const MAX_BYTES: u64 = 1024 * 1024;
+
+pub fn active_path() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute("XDG_CONFIG_HOME")
+        .or_else(|| absolute("HOME").map(|p| p.join(".config")))
+        .map(|p| p.join("wallpaper.studio.bind/active.json"))
+}
+
+pub fn project(form: &Form) -> Result<Project, String> {
+    let (w, h) = crate::resolve(form)?;
+    // Blank means generator default. A malformed fixed value is not blank:
+    // don't silently discard it when turning a draft into an applied scene.
+    for field in FIELDS {
+        if let Field::Number { path, .. } = field
+            && let Some(raw) = cfg::get(form, path).filter(|v| !v.is_empty())
+            && raw.parse::<u64>().is_err()
+            && cfg::visible(field, form)
+        {
+            return Err(format!("{path}: expected an unsigned whole number"));
+        }
+    }
+    Ok(Project {
+        version: 1,
+        design: cfg::build(form),
+        size: [w, h],
+        cables: serde_json::from_str(cfg::get(form, "cables").unwrap_or("{}"))
+            .map_err(|e| format!("Cables: {e}"))?,
+    })
+}
+
+pub fn load(path: &Path) -> io::Result<Project> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(io::Error::other("applied project exceeds 1 MiB"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+pub fn save_project(path: &Path, p: &Project) -> Result<(), String> {
+    bindings::resolve(p, &Samples::default())?;
+    let persist = || -> io::Result<()> {
+        let bytes = serde_json::to_vec(p)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(io::Error::other("project exceeds 1 MiB"));
+        }
+        let dir = path.parent().expect("active document has a directory");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    };
+    persist().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn notify_plugin() -> String {
+    match Command::new("noctalia")
+        .args([
+            "msg",
+            "plugin",
+            "theta/wallpaper.studio.bind:takeover",
+            "all",
+            "apply",
+        ])
+        .output()
+    {
+        Ok(r) if r.status.success() => "Saved; Apply sent to the desktop plugin.".into(),
+        Ok(r) => format!(
+            "Saved; desktop plugin did not accept Apply ({}): {}",
+            r.status,
+            String::from_utf8_lossy(&r.stderr).trim()
+        ),
+        Err(e) => format!("Saved; desktop plugin unavailable: {e}"),
+    }
+}
+
+pub fn editor_form(p: &Project) -> Form {
+    let mut form = Form::new();
+    for field in FIELDS {
+        let path = field.path();
+        let node = path.split('.').try_fold(&p.design, |v, k| v.get(k));
+        let value = match field {
+            Field::Choice { branches, .. } => node
+                .and_then(|v| branches.iter().find(|b| v[**b].is_object()))
+                .map(|b| (*b).to_owned()),
+            Field::Toggle { .. } => node.filter(|v| v.is_object()).map(|_| "on".into()),
+            Field::Flag { .. } => node
+                .filter(|v| v.as_bool() == Some(true))
+                .map(|_| "on".into()),
+            Field::Color { follow, .. } => {
+                if node.is_none() && follow.is_some() {
+                    form.push((cfg::follow_key(path), "on".into()));
+                }
+                node.and_then(|v| v.as_str())
+                    .map(|v| v.chars().take(7).collect())
+            }
+            Field::Enum { .. } => node.and_then(|v| v.as_str()).map(str::to_owned),
+            Field::Number { .. } => node.map(ToString::to_string),
+        };
+        if let Some(value) = value {
+            form.push((path.into(), value));
+        }
+    }
+    // Blank numeric controls omit the key. Don't fill one with a fixed value
+    // on reopening; unseen branches can still start with their UI defaults.
+    for field in FIELDS {
+        if matches!(field, Field::Number { .. })
+            && cfg::get(&form, field.path()).is_none()
+            && cfg::visible(field, &form)
+        {
+            form.push((field.path().into(), String::new()));
+        }
+    }
+    let [w, h] = p.size;
+    if let Some((name, _)) = bgsvg::params::RESOLUTIONS
+        .iter()
+        .find(|(_, size)| *size == (w, h))
+    {
+        form.push(("res".into(), (*name).into()));
+    } else {
+        form.push(("res-custom".into(), format!("{w}x{h}")));
+    }
+    form.push((
+        "cables".into(),
+        serde_json::to_string(&p.cables).expect("validated cables"),
+    ));
+    form.extend(
+        bgsvg::mood::Mood::ALL
+            .iter()
+            .map(|m| ("mood".into(), m.as_str().into())),
+    );
+    form
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cfg, route, signals::Sampler};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use tiny_http::Method;
+
+    #[test]
+    fn desktop_invalid_number_is_not_an_omitted_design_value() {
+        for bad in ["-1", "3.5", "not-a-number"] {
+            let form = cfg::parse(&format!("icon=punk&icon.punk.rider.spin_rpm={bad}"));
+            assert!(project(&form).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn desktop_apply_is_private_atomic_and_simulation_free() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("config");
+        let active = root.join("wallpaper.studio.bind/active.json");
+        let form = cfg::parse(
+            r##"icon=park&icon.park.pompom=on&icon.park.beanie.follow=on&icon.park.rider.spin_rpm=&background=summit&background.summit.snow=NO_SNOW&res-custom=640x480&mode=simulate&sim-cpu=50&cables={"icon.park.rider.spin_rpm":{"source":"cpu","map":{"kind":"range","out":[6,12]}}}"##,
+        );
+        route(
+            &Method::Post,
+            "/preview",
+            "",
+            None,
+            &mut Sampler::default(),
+            Some(&active),
+        );
+        assert!(!root.exists());
+        let mut p = project(&form).unwrap();
+        save_project(&active, &p).unwrap();
+        let good = fs::read(&active).unwrap();
+        assert!(!String::from_utf8_lossy(&good).contains("sim"));
+        assert_eq!(
+            fs::metadata(&active).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let restored = editor_form(&load(&active).unwrap());
+        assert_eq!(cfg::get(&restored, "icon"), Some("park"));
+        assert_eq!(cfg::get(&restored, "icon.park.rider.spin_rpm"), Some(""));
+        assert!(cfg::get(&restored, "icon.park.beanie.follow").is_some());
+        assert_eq!(
+            serde_json::to_value(project(&restored).unwrap()).unwrap(),
+            serde_json::to_value(&p).unwrap()
+        );
+        p.version = 2;
+        assert!(save_project(&active, &p).is_err());
+        p.version = 1;
+        p.size[0] = 0;
+        assert!(save_project(&active, &p).is_err());
+        p.size[0] = 640;
+        p.cables
+            .insert("output".into(), p.cables.values().next().unwrap().clone());
+        assert!(save_project(&active, &p).is_err());
+        p.cables.clear();
+        p.design = serde_json::json!({"bogus": 1});
+        assert!(save_project(&active, &p).is_err());
+        assert_eq!(fs::read(&active).unwrap(), good);
+    }
+}

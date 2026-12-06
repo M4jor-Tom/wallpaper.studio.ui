@@ -377,6 +377,8 @@ pub fn patch(f: &Form) -> Patch {
 #[derive(Template)]
 #[template(path = "page.html")]
 pub struct Page {
+    pub token: &'static str,
+    pub desktop_status: String,
     pub patch: Patch,
     /// "dark", "light", or "" when no cookie has been set yet
     pub theme: &'static str,
@@ -556,6 +558,8 @@ mod tests {
     /// The first-GET page, with this theme and this render.
     fn render_page(theme: &'static str, svg: &str) -> String {
         Page {
+            token: "test",
+            desktop_status: String::new(),
             patch: patch(&Form::new()),
             theme,
             controls: controls(None),
