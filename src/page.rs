@@ -301,6 +301,7 @@ impl Source {
 pub struct Socket {
     path: &'static str,
     inactive_when: String,
+    consumers: String,
     label: &'static str,
     kind: &'static str,
     choices: String,
@@ -350,6 +351,7 @@ pub fn patch(f: &Form) -> Patch {
             };
             Socket {
                 path: field.path(),
+                consumers: serde_json::to_string(&crate::effects::consumers(field.path())).unwrap(),
                 // As in bindings::selectors, a cable may supply a following color.
                 inactive_when: gates(field)
                     .into_iter()
@@ -658,8 +660,10 @@ mod tests {
     #[test]
     fn the_page_carries_the_generated_style_unescaped() {
         let html = render_page("", "");
-        assert!(html.contains(r#"[data-field^="icon.punk."]"#), "{html}");
-        assert!(!html.contains("&#34;"), "{html}");
+        let (_, style) = html.split_once("<style>").unwrap();
+        let (style, _) = style.split_once("</style>").unwrap();
+        assert!(style.contains(r#"[data-field^="icon.punk."]"#), "{style}");
+        assert!(!style.contains("&#34;"), "{style}");
     }
 
     #[test]

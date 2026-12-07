@@ -4,6 +4,7 @@
 pub mod bindings;
 mod cfg;
 mod desktop;
+mod effects;
 mod frames;
 mod page;
 mod schema;
@@ -238,6 +239,7 @@ fn patch_preview(
         let value = match result.reason {
             Some(Fallback::Inactive) => "inactive branch · Design".into(),
             Some(Fallback::Unavailable) => "unavailable · Design".into(),
+            Some(Fallback::NoEffect) => "inactive · no effect in this scene".into(),
             None => {
                 let v = result.mapped.expect("a resolved mapping");
                 let unit = if path.ends_with(".spin_rpm") {
@@ -268,7 +270,7 @@ fn patch_preview(
             .push(RouteTarget {
                 path,
                 value,
-                inactive: result.reason == Some(Fallback::Inactive),
+                inactive: matches!(result.reason, Some(Fallback::Inactive | Fallback::NoEffect)),
             });
     }
     bgsvg::render_to_string(&r.scene.to_string(), w, h).map_err(|e| e.to_string())

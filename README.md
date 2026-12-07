@@ -102,6 +102,12 @@ The dock opens on Blueprint. Switching mood tabs shows that mood's controls
 without posting a preview or changing the scene. You can keep a Blueprint
 ground while choosing a Zine icon, for example. Seed and export are shared.
 
+Patch Bay offers targets on active Design elements only when changing the target
+can affect the scene. For example, rider BPM needs a moving head or a beat-driven
+effect such as Chatter. A saved route that can turn either on also counts, even
+if the current reading is low or unavailable. A route that loses its last use
+stays connected but inactive until the effect becomes possible again.
+
 The form is the current draft. Previewing or exporting does not save it.
 Opening the editor with a fresh GET restores the last applied Design and cables,
 not unsaved edits or simulated readings. If nothing has been applied, the

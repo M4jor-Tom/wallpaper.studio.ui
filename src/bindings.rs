@@ -94,6 +94,7 @@ pub struct Stop<T> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fallback {
     Inactive,
+    NoEffect,
     Unavailable,
 }
 
@@ -290,7 +291,7 @@ fn resolve_one(
     field: &Field,
     cable: &Cable,
     samples: &Samples,
-    selectors: &Form,
+    inactive: Option<Fallback>,
 ) -> Result<CableResult, String> {
     let bounds = bounds(cable)?;
     cable.map.validate(field)?;
@@ -306,14 +307,14 @@ fn resolve_one(
     } else {
         None
     };
-    let (mapped, reason) = if cfg::visible(field, selectors) {
+    let (mapped, reason) = if inactive.is_none() {
         let mapped = battery_state
             .and_then(|s| cable.overrides.get(&s).cloned())
             .or_else(|| reading.map(|x| cable.map.apply(field, x, bounds)));
         let reason = mapped.is_none().then_some(Fallback::Unavailable);
         (mapped, reason)
     } else {
-        (None, Some(Fallback::Inactive))
+        (None, inactive)
     };
     Ok(CableResult {
         reading,
@@ -335,7 +336,10 @@ pub fn resolve(project: &Project, samples: &Samples) -> Result<Resolved, String>
         return Err(format!("unsupported project version {}", project.version));
     }
     validate_size(project.size)?;
-    bgsvg::load(&project.design.to_string()).map_err(|e| format!("Design: {e}"))?;
+    let (params, _) =
+        bgsvg::load(&project.design.to_string()).map_err(|e| format!("Design: {e}"))?;
+    // Use the generator's canonical values for numeric enums and quoted numbers.
+    let design = serde_json::to_value(params).map_err(|e| e.to_string())?;
     let selectors = selectors(&project.design);
     let mut scene = project.design.clone();
     let mut cables = BTreeMap::new();
@@ -344,8 +348,15 @@ pub fn resolve(project: &Project, samples: &Samples) -> Result<Resolved, String>
             .iter()
             .find(|f| f.path() == path && f.bindable())
             .ok_or_else(|| format!("{path}: not a visual target"))?;
+        let inactive = if !cfg::visible(field, &selectors) {
+            Some(Fallback::Inactive)
+        } else if !crate::effects::useful(path, &design, &selectors, &project.cables) {
+            Some(Fallback::NoEffect)
+        } else {
+            None
+        };
         let result =
-            resolve_one(field, cable, samples, &selectors).map_err(|e| format!("{path}: {e}"))?;
+            resolve_one(field, cable, samples, inactive).map_err(|e| format!("{path}: {e}"))?;
         if let Some(value) = &result.mapped {
             cfg::set(&mut scene, path, value.clone());
         }
@@ -462,7 +473,7 @@ mod tests {
         let mut other = range("temperature", [40, 200]);
         other["bounds"] = json!([0, 100]);
         let mut p = project(
-            json!({"icon":{"punk":{}}}),
+            json!({"icon":{"punk":{"chatter":true}}}),
             json!({(SPIN):cable,(bpm):other}),
         );
         for (c, spin, beat) in [(40., 2, 104), (65., 13, 144), (95., 24, 192)] {
@@ -562,6 +573,100 @@ mod tests {
         );
         p.cables.clear();
         assert_eq!(resolve(&p, &sample).unwrap().scene, p.design);
+    }
+
+    #[test]
+    fn rider_settings_require_a_possible_animation_not_a_current_reading() {
+        let bpm = "icon.punk.rider.bpm";
+        let ccw = "icon.punk.rider.counter_clockwise";
+        let mut p = project(
+            json!({"icon":{"punk":{"rider":{"spinRpm":0}}}}),
+            json!({(bpm):range("cpu",[80,120]),(ccw):threshold(json!(true))}),
+        );
+        let sample = Samples {
+            cpu: Some(50.),
+            ..Default::default()
+        };
+        assert_eq!(resolve(&p, &sample).unwrap().scene, p.design);
+        p.cables.insert(
+            SPIN.into(),
+            serde_json::from_value(range("gpu", [0, 0])).unwrap(),
+        );
+        let mut chatter: Cable = serde_json::from_value(threshold(json!(false))).unwrap();
+        chatter.source = Source::Battery;
+        p.cables.insert("icon.punk.chatter".into(), chatter.clone());
+        assert_eq!(resolve(&p, &sample).unwrap().scene, p.design);
+        chatter.overrides.insert(BatteryState::Plugged, json!(true));
+        p.cables.insert("icon.punk.chatter".into(), chatter);
+        p.cables.insert(
+            SPIN.into(),
+            serde_json::from_value(range("gpu", [20, 0])).unwrap(),
+        );
+        let r = resolve(&p, &sample).unwrap();
+        assert_eq!(r.cables[bpm].mapped, Some(json!(100)));
+        assert_eq!(r.cables[ccw].mapped, Some(json!(true)));
+    }
+
+    // A renderer change that adds or removes a beat consumer must update the
+    // shared declaration, not just keep the picker and resolver in agreement.
+    #[test]
+    fn beat_eligibility_matches_the_renderer_for_each_head_effect() {
+        for head in ["punk", "park", "local"] {
+            let prefix = format!("icon.{head}.");
+            let bpm = format!("{prefix}rider.bpm");
+            for field in FIELDS.iter().filter(|f| f.path().starts_with(&prefix)) {
+                let values = match field {
+                    Field::Flag { .. } => vec![json!(true)],
+                    Field::Enum { values, .. } => values.iter().map(|v| json!(v)).collect(),
+                    _ => continue,
+                };
+                for value in values {
+                    let mut design = json!({});
+                    cfg::set(&mut design, field.path(), value.clone());
+                    let svg = bgsvg::render_to_string(&design.to_string(), 320, 240).unwrap();
+                    assert_eq!(
+                        crate::effects::useful(
+                            &bpm,
+                            &design,
+                            &selectors(&design),
+                            &BTreeMap::new()
+                        ),
+                        svg.contains("--beat:"),
+                        "{} = {value}",
+                        field.path()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unseeded_ground_can_get_seeded_snow_or_visible_matrix_rain() {
+        let angle = "overlay.matrix.angle";
+        let snow = "background.halfpipe.snow";
+        let mut p = project(
+            json!({"background":{"halfpipe":{"snow":"NO_SNOW"}},
+            "overlay":{"matrix":{"color":"#12345600"}}}),
+            json!({"seed":range("cpu",[1,10]),(angle):range("cpu",[0,90])}),
+        );
+        let sample = Samples {
+            cpu: Some(100.),
+            ..Default::default()
+        };
+        assert_eq!(resolve(&p, &sample).unwrap().scene, p.design);
+        p.cables.insert(
+            snow.into(),
+            serde_json::from_value(threshold(json!("FLURRY"))).unwrap(),
+        );
+        assert_eq!(resolve(&p, &sample).unwrap().scene["seed"], 10);
+        p.cables.remove(snow);
+        p.cables.insert(
+            "overlay.matrix.color".into(),
+            serde_json::from_value(ramp("ram", ["#ffffff00", "#ffffff80"])).unwrap(),
+        );
+        let scene = resolve(&p, &sample).unwrap().scene;
+        assert_eq!(scene["seed"], 10);
+        assert_eq!(scene["overlay"]["matrix"]["angle"], 90.);
     }
 
     #[test]

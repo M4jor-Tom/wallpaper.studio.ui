@@ -16,7 +16,7 @@
     </section>
     <section><h3>02 · Mapping</h3><div id="mapping"></div></section>
     <section><h3>03 · Target</h3><label for="socket">Visual parameter</label><select id="socket">
-      {% for s in patch.sockets %}<option value="{{ s.path }}" data-inactive-when="{{ s.inactive_when }}" data-label="{{ s.label }}" data-kind="{{ s.kind }}" data-min="{{ s.min }}" data-max="{{ s.max }}" data-step="{{ s.step }}" data-default="{{ s.default }}" data-choices="{{ s.choices }}">{{ s.path }}</option>{% endfor %}
+      {% for s in patch.sockets %}<option value="{{ s.path }}" data-inactive-when="{{ s.inactive_when }}" data-consumers="{{ s.consumers }}" data-label="{{ s.label }}" data-kind="{{ s.kind }}" data-min="{{ s.min }}" data-max="{{ s.max }}" data-step="{{ s.step }}" data-default="{{ s.default }}" data-choices="{{ s.choices }}">{{ s.path }}</option>{% endfor %}
       </select><p id="socket-label"></p><p id="incoming"></p>
       <button type="button" id="connect">Connect</button><button type="button" id="disconnect">Disconnect</button>
     </section>

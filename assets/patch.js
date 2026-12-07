@@ -28,12 +28,33 @@ document.addEventListener('DOMContentLoaded', () => {
   syncDesignValidity();
   let draft;
   const allSockets = [...socket.options];
+  const consumers = new Map(allSockets.map(opt => [opt.value, JSON.parse(opt.dataset.consumers)]));
+  function possible([path, when], active) {
+    if (consumers.has(path) && !active.has(path)) return false;
+    const fields = socket.form.elements, control = fields.namedItem(path);
+    let design = control.value || active.get(path)?.dataset.default;
+    if (when === 'On') design = control.checked;
+    if (when === 'VisibleInk') design += fields.namedItem(path + '.alpha')?.value || '';
+    const cable = cables[path], map = cable?.map;
+    const values = [design, ...Object.values(cable?.overrides || {}),
+      ...(map?.out || map?.stops?.map(s => s.value) || [])];
+    return values.some(v => {
+      if (when === 'On') return v === true;
+      if (when === 'PositiveInteger') return Math.round(Number(v)) > 0;
+      if (when === 'VisibleInk') return typeof v === 'string' && v.trim().slice(7) !== '00';
+      return v !== when.Not;
+    });
+  }
   function syncSockets() {
     const selected = socket.selectedOptions[0];
-    socket.replaceChildren(...allSockets.filter(({dataset: {inactiveWhen}}) =>
-      !inactiveWhen || !controls.matches(inactiveWhen)));
+    const active = new Map(allSockets.filter(({dataset: {inactiveWhen}}) =>
+      !inactiveWhen || !controls.matches(inactiveWhen)).map(opt => [opt.value, opt]));
+    socket.replaceChildren(...[...active.values()].filter(opt => {
+      const inputs = consumers.get(opt.value);
+      return !inputs.length || inputs.some(input => possible(input, active));
+    }));
     if (socket.contains(selected)) selected.selected = true;
-    else socket.selectedIndex = 0; // Seed is always available.
+    else socket.selectedIndex = 0;
     if (!draft || socket.selectedOptions[0] !== selected) selectCable();
   }
   controls.addEventListener('change', syncSockets);
@@ -147,7 +168,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
   function save() {
-    $('cables').value = JSON.stringify(cables); selectCable(); refresh();
+    $('cables').value = JSON.stringify(cables); syncSockets(); selectCable(); refresh();
   }
   $('connect').onclick = () => {
     for (const el of mapping.querySelectorAll('input')) {

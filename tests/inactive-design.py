@@ -53,6 +53,47 @@ def check_patch_targets(page, url):
     print('Targets follow Design across mood tabs; Matrix cable resumes after reselection')
 
 
+def check_effective_targets(page, url):
+    page.goto(url)
+    def choose(control):
+        page.locator(f'label[for="{control}"]').click()
+
+    choose('mood-zine')
+    choose('f-icon-punk')
+    choose('patch-view')
+    page.locator('#mode').select_option('simulate')
+    socket = page.locator('#socket')
+    bpm, motion = 'icon.punk.rider.bpm', 'icon.punk.rider.motion'
+    option = socket.locator(f'option[value="{bpm}"]')
+    expect(option).to_have_count(0)  # Still, no beat-driven effect.
+    choose('design-view')
+    page.locator('#f-icon-punk-rider-spin_rpm').fill('0')
+    choose('patch-view')
+    direction = socket.locator('option[value="icon.punk.rider.counter_clockwise"]')
+    expect(direction).to_have_count(0)
+    socket.select_option('icon.punk.rider.spin_rpm')
+    page.locator('#connect').click()
+    expect(direction).to_have_count(1)
+    socket.select_option(motion)
+    page.locator('#connect').click()  # CPU can now switch Still to Bob.
+    expect(option).to_have_count(1)  # No CPU reading required.
+    socket.select_option(bpm)
+    page.locator('#connect').click()
+    socket.select_option(motion)
+    page.locator('#disconnect').click()
+    expect(option).to_have_count(0)
+    route = page.locator('#routes').get_by_role('button', name=re.compile(re.escape(bpm)))
+    expect(route).to_be_disabled()
+    choose('design-view')
+    choose('f-icon-punk-chatter')
+    choose('patch-view')
+    expect(option).to_have_count(1)
+    expect(route).to_be_enabled()
+    route.click()
+    expect(page.locator('#connect')).to_have_text('Update mapping')
+    print('Beat and spin targets follow possible effects; inactive mappings resume intact')
+
+
 def check_route_chart(page, url):
     page.goto(url)
     page.locator('label[for="patch-view"]').click()
@@ -177,6 +218,7 @@ with tempfile.TemporaryDirectory() as tmp:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page()
+                check_effective_targets(page, url)
                 check_route_chart(page, url)
                 check_patch_targets(page, url)
                 check(page, url, root)
