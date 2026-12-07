@@ -14,40 +14,64 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
+def add_output(page, label):
+    page.get_by_role('button', name='Add output', exact=True).click()
+    page.get_by_role('dialog').get_by_role('button', name=label, exact=True).click()
+
+
+def inputs(page, label='CPU'):
+    page.get_by_role('button', name=f'Add input to {label}', exact=True).click()
+    return page.get_by_role('dialog')
+
+
+def connect(page, path, label='CPU'):
+    inputs(page, label).get_by_role('button', name=path, exact=True).click()
+
+
+def chart_route(page, path):
+    return page.locator('#routes').get_by_role('button', name=re.compile(re.escape(path)))
+
+
+def readings(page):
+    page.get_by_text('Readings', exact=True).click()
+    page.locator('#mode').select_option('simulate')
+
+
 def check_patch_targets(page, url):
     page.goto(url)
     def choose(control):
         page.locator(f'label[for="{control}"]').click()
 
-    socket = page.locator('#socket')
     angle = 'overlay.matrix.angle'
     choose('patch-view')
-    assert socket.locator('option').evaluate_all('opts => opts.map(o => o.value)') == [
+    add_output(page, 'CPU')
+    inputs(page)
+    assert page.locator('#socket button:visible').all_text_contents() == [
         'seed', 'background.trihex.motion', 'background.trihex.image', 'icon.hexatri.motion'
     ], 'only default Design elements should be targets'
+    page.keyboard.press('Escape')
     choose('design-view')
     choose('f-overlay-matrix')
     choose('mood-zine')  # hides the Matrix controls, not the selected overlay
     choose('patch-view')
-    socket.select_option(angle)
-    page.locator('#mode').select_option('simulate')
+    readings(page)
     page.locator('#sim-cpu').fill('50')
-    page.locator('#connect').click()
+    connect(page, angle)
     expect(page.locator('#routes')).to_contain_text('180')
 
     choose('design-view')
     choose('mood-blueprint')
     choose('f-overlay-matrix')
     choose('patch-view')
-    assert socket.locator(f'option[value="{angle}"]').count() == 0
-    assert socket.input_value() == 'seed'
+    expect(inputs(page).get_by_role('button', name=angle)).to_have_count(0)
+    page.keyboard.press('Escape')
     inactive = page.locator('#routes').get_by_role('button', name=re.compile(re.escape(angle)))
     expect(inactive).to_contain_text('inactive branch')
     expect(inactive).to_be_disabled()
     choose('design-view')
     choose('f-overlay-matrix')
     choose('patch-view')
-    socket.select_option(angle)
+    inactive.click()
     expect(page.locator('#connect')).to_have_text('Update mapping')
     expect(page.locator('#routes')).to_contain_text('180')
     print('Targets follow Design across mood tabs; Matrix cable resumes after reselection')
@@ -61,33 +85,31 @@ def check_effective_targets(page, url):
     choose('mood-zine')
     choose('f-icon-punk')
     choose('patch-view')
-    page.locator('#mode').select_option('simulate')
-    socket = page.locator('#socket')
+    readings(page)
+    add_output(page, 'CPU')
     bpm, motion = 'icon.punk.rider.bpm', 'icon.punk.rider.motion'
-    option = socket.locator(f'option[value="{bpm}"]')
-    expect(option).to_have_count(0)  # Still, no beat-driven effect.
+    expect(inputs(page).get_by_role('button', name=bpm)).to_have_count(0)
+    page.keyboard.press('Escape')
     choose('design-view')
     page.locator('#f-icon-punk-rider-spin_rpm').fill('0')
     choose('patch-view')
-    direction = socket.locator('option[value="icon.punk.rider.counter_clockwise"]')
+    picker = inputs(page)
+    direction = picker.get_by_role('button', name='icon.punk.rider.counter_clockwise')
     expect(direction).to_have_count(0)
-    socket.select_option('icon.punk.rider.spin_rpm')
-    page.locator('#connect').click()
-    expect(direction).to_have_count(1)
-    socket.select_option(motion)
-    page.locator('#connect').click()  # CPU can now switch Still to Bob.
-    expect(option).to_have_count(1)  # No CPU reading required.
-    socket.select_option(bpm)
-    page.locator('#connect').click()
-    socket.select_option(motion)
+    picker.get_by_role('button', name='icon.punk.rider.spin_rpm').click()
+    inputs(page)
+    expect(direction).to_be_visible()
+    picker.get_by_role('button', name=motion, exact=True).click()  # CPU can switch Still to Bob.
+    connect(page, bpm)  # No CPU reading required.
+    chart_route(page, motion).click()
     page.locator('#disconnect').click()
-    expect(option).to_have_count(0)
+    expect(inputs(page).get_by_role('button', name=bpm)).to_have_count(0)
+    page.keyboard.press('Escape')
     route = page.locator('#routes').get_by_role('button', name=re.compile(re.escape(bpm)))
     expect(route).to_be_disabled()
     choose('design-view')
     choose('f-icon-punk-chatter')
     choose('patch-view')
-    expect(option).to_have_count(1)
     expect(route).to_be_enabled()
     route.click()
     expect(page.locator('#connect')).to_have_text('Update mapping')
@@ -97,45 +119,73 @@ def check_effective_targets(page, url):
 def check_route_chart(page, url):
     page.goto(url)
     page.locator('label[for="patch-view"]').click()
-    page.locator('#mode').select_option('simulate')
-    page.locator('#sim-cpu').fill('50')
-    source, target = page.locator('#source'), page.locator('#socket')
     routes = page.locator('#routes')
+    expect(page.get_by_role('heading', name='Patch Bay')).to_have_count(0)
+    plus = page.get_by_role('button', name='Add input to CPU', exact=True)
+    saved = page.locator('#cables')
+    add_output(page, 'CPU')
+    expect(plus).to_be_focused()
+    assert json.loads(saved.input_value()) == {}
+    readings(page)
+    page.locator('#sim-cpu').fill('50')
+    picker = inputs(page)
+    expect(picker.get_by_role('button', name='RAM', exact=True)).to_have_count(0)
+    picker.get_by_role('button', name='seed', exact=True).click()
+    assert json.loads(saved.input_value())['seed']['source'] == 'cpu'
+    chart_route(page, 'seed').click()
     start = page.get_by_label('Output start')
-    target.select_option('seed')
     start.fill('7')
     page.locator('#connect').click()
+    page.locator('#mode').focus()
+    page.mouse.move(0, 0)
+    expect(plus).to_have_css('opacity', '0')
+    chart_route(page, 'seed').hover()
+    expect(plus).to_have_css('opacity', '1')
     motion = 'icon.hexatri.motion'
-    target.select_option(motion)
-    page.locator('#connect').click()
-    expect(routes).to_contain_text(motion)
+    connect(page, motion)
     cpu = routes.get_by_text('CPU · 50%', exact=True)
     expect(cpu).to_have_count(1)
-    saved = page.locator('#cables').input_value()
-    source.select_option('ram')
     cpu.click()  # A shared label must not pick a route.
-    expect(source).to_have_value('ram')
-    routes.get_by_role('button', name=re.compile('seed')).click()
-    expect(source).to_have_value('cpu')
-    expect(target).to_have_value('seed')
-    expect(start).to_have_value('7')
-    expect(start).to_be_focused()
-    routes.get_by_role('button', name=re.compile(motion)).locator('svg').click()
-    expect(target).to_have_value(motion)
-    expect(page.locator('#connect')).to_have_text('Update mapping')
-    assert page.locator('#cables').input_value() == saved
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    chart_route(page, motion).locator('svg').click()
     page.locator('#disconnect').click()
-    source.select_option('ram')
     page.locator('#mode').select_option('live')
-    single_source = routes.get_by_role('button', name=re.compile('CPU'))
+    single_source = routes.get_by_role('button', name=re.compile('^CPU ·'))
     single_source.focus()
-    # Wait for a live poll to replace the focused button.
-    page.wait_for_function('el => !el.isConnected', arg=single_source.element_handle())
+    with page.expect_response(lambda r: r.url.endswith('/preview')):
+        pass
     expect(single_source).to_be_focused()
     page.keyboard.press('Enter')
-    expect(source).to_have_value('cpu')
-    expect(target).to_have_value('seed')
-    print('Shared CPU branches, target/wire selection, and single-route keyboard selection verified')
+    expect(start).to_have_value('7')
+    expect(start).to_be_focused()
+    page.keyboard.press('Escape')
+    add_output(page, 'RAM')
+    for replace in [False, True]:
+        inputs(page, 'RAM').get_by_role('button', name=re.compile('^seed')).click()
+        assert json.loads(saved.input_value())['seed']['source'] == 'cpu'
+        if replace:
+            page.get_by_role('button', name='Replace', exact=True).click()
+        else:
+            page.keyboard.press('Escape')
+    assert json.loads(saved.input_value())['seed']['source'] == 'ram'
+    print('Chart addition, branching, hover, keyboard editing and explicit replacement verified')
+
+
+def check_touch_chart(browser, url):
+    page = browser.new_page(viewport={'width': 360, 'height': 740}, has_touch=True, is_mobile=True)
+    page.goto(url)
+    page.locator('label[for="patch-view"]').tap()
+    add_output(page, 'Battery')
+    connect(page, 'seed', 'Battery')
+    expect(chart_route(page, 'seed')).to_be_visible()
+    plus = page.get_by_role('button', name='Add input to Battery')
+    page.locator('#add-output').focus()
+    expect(plus).to_have_css('opacity', '1')
+    plus.tap()
+    expect(page.get_by_role('dialog')).to_be_visible()
+    assert page.locator('#dock').evaluate('el => el.scrollWidth <= el.clientWidth')
+    page.close()
+    print('Touchscreen branch control remains visible at 360px')
 
 
 def check(page, url, root):
@@ -218,8 +268,9 @@ with tempfile.TemporaryDirectory() as tmp:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page()
-                check_effective_targets(page, url)
                 check_route_chart(page, url)
+                check_touch_chart(browser, url)
+                check_effective_targets(page, url)
                 check_patch_targets(page, url)
                 check(page, url, root)
                 browser.close()

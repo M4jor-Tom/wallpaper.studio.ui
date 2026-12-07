@@ -102,6 +102,12 @@ The dock opens on Blueprint. Switching mood tabs shows that mood's controls
 without posting a preview or changing the scene. You can keep a Blueprint
 ground while choosing a Zine icon, for example. Seed and export are shared.
 
+In Patch Bay, use the bottom-left **+** to add an output such as CPU. Use that
+row’s right-hand **+** to connect an input with its default mapping. Hover or
+focus the row to add another branch (the **+** stays visible on touchscreens).
+Select a connected input to edit or disconnect it. Moving an input to another
+output requires **Replace**. Live and simulated signals are under **Readings**.
+
 Patch Bay offers targets on active Design elements only when changing the target
 can affect the scene. For example, rider BPM needs a moving head or a beat-driven
 effect such as Chatter. A saved route that can turn either on also counts, even

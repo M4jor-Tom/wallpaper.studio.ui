@@ -2,7 +2,10 @@
 // whole-scene validation stay on the preview route; inputs here edit a draft.
 document.addEventListener('DOMContentLoaded', () => {
   const $ = id => document.getElementById(id);
-  const source = $('source'), socket = $('socket'), mapping = $('mapping');
+  const mapping = $('mapping'), dialog = $('patch-dialog');
+  const sources = [...$('source').children], allSockets = [...$('socket').children];
+  const row = id => $(`output-${id}`).closest('.route-group');
+  let source, socket, draft;
   const stage = $('stage'), simulation = $('simulation');
   const states = ['ON_BATTERY', 'PLUGGED', 'NO_BATTERY'];
   const cables = JSON.parse($('cables').value);
@@ -26,12 +29,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   controls.addEventListener('change', syncDesignValidity);
   syncDesignValidity();
-  let draft;
-  const allSockets = [...socket.options];
   const consumers = new Map(allSockets.map(opt => [opt.value, JSON.parse(opt.dataset.consumers)]));
   function possible([path, when], active) {
     if (consumers.has(path) && !active.has(path)) return false;
-    const fields = socket.form.elements, control = fields.namedItem(path);
+    const fields = $('cfg').elements, control = fields.namedItem(path);
     let design = control.value || active.get(path)?.dataset.default;
     if (when === 'On') design = control.checked;
     if (when === 'VisibleInk') design += fields.namedItem(path + '.alpha')?.value || '';
@@ -45,19 +46,14 @@ document.addEventListener('DOMContentLoaded', () => {
       return v !== when.Not;
     });
   }
-  function syncSockets() {
-    const selected = socket.selectedOptions[0];
+  function eligibleSockets() {
     const active = new Map(allSockets.filter(({dataset: {inactiveWhen}}) =>
       !inactiveWhen || !controls.matches(inactiveWhen)).map(opt => [opt.value, opt]));
-    socket.replaceChildren(...[...active.values()].filter(opt => {
+    return [...active.values()].filter(opt => {
       const inputs = consumers.get(opt.value);
       return !inputs.length || inputs.some(input => possible(input, active));
-    }));
-    if (socket.contains(selected)) selected.selected = true;
-    else socket.selectedIndex = 0;
-    if (!draft || socket.selectedOptions[0] !== selected) selectCable();
+    });
   }
-  controls.addEventListener('change', syncSockets);
 
   function button(parent, text, click) {
     const el = document.createElement('button');
@@ -85,7 +81,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return field(parent, title, el);
   }
   function output(parent, title, value, change) {
-    const spec = socket.selectedOptions[0].dataset;
+    const spec = socket.dataset;
     if (spec.kind === 'range') {
       return number(parent, title, value, change, {min: spec.min, max: spec.max, step: spec.step});
     }
@@ -110,16 +106,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (source.value === 'temperature') cable.bounds = [40, 85];
     if (['upload', 'download'].includes(source.value)) cable.bounds = [0, 100];
     return cable;
-  }
-  function selectCable() {
-    const existing = cables[socket.value];
-    draft = existing?.source === source.value ? JSON.parse(JSON.stringify(existing)) : newCable(socket.selectedOptions[0].dataset);
-    $('incoming').textContent = existing ? `Connected to ${existing.source}.` : 'Unplugged · uses Design.';
-    $('socket-label').textContent = socket.selectedOptions[0].dataset.label;
-    $('disconnect').hidden = !existing;
-    $('connect').textContent = !existing ? 'Connect' : existing.source === source.value ? 'Update mapping' : 'Replace';
-    for (const opt of allSockets) opt.textContent = opt.value + (cables[opt.value] ? ` ← ${cables[opt.value].source}` : '');
-    edit();
   }
   function edit() {
     mapping.replaceChildren();
@@ -168,7 +154,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
   function save() {
-    $('cables').value = JSON.stringify(cables); syncSockets(); selectCable(); refresh();
+    $('cables').value = JSON.stringify(cables);
+    dialog.close();
+    row(source.value).querySelector('.add-input').focus();
+    refresh();
   }
   $('connect').onclick = () => {
     for (const el of mapping.querySelectorAll('input')) {
@@ -183,16 +172,68 @@ document.addEventListener('DOMContentLoaded', () => {
     cables[socket.value] = draft; save();
   };
   $('disconnect').onclick = () => { delete cables[socket.value]; save(); };
-  source.onchange = socket.onchange = selectCable;
-  // Preview responses replace #routes, so listen on the stable workspace.
-  $('patch').addEventListener('click', event => {
+  function show(panel, title) {
+    for (const id of ['source', 'inputs', 'route-editor', 'replacement']) $(id).hidden = id !== panel;
+    $('patch-title').textContent = title;
+    if (!dialog.open) dialog.showModal();
+    $(panel).querySelector('button:not([hidden]), input, select')?.focus();
+  }
+  $('patch-close').onclick = () => dialog.close();
+  function syncOutputPicker() {
+    for (const opt of sources) opt.hidden = !row(opt.value).hidden;
+    $('add-output').disabled = sources.every(opt => opt.hidden);
+  }
+  $('add-output').onclick = () => show('source', 'Add output');
+  $('source').onclick = event => {
+    const opt = event.target.closest('button');
+    if (!opt) return;
+    const group = row(opt.value);
+    $('add-output').parentNode.before(group);
+    group.hidden = false;
+    syncOutputPicker();
+    dialog.close();
+    group.querySelector('.add-input').focus();
+  };
+  $('remove-output').onclick = () => {
+    row(source.value).hidden = true;
+    syncOutputPicker(); dialog.close(); $('add-output').focus();
+  };
+  $('routes').onclick = event => {
+    const group = event.target.closest('[data-source]');
+    if (!group) return;
+    source = sources.find(opt => opt.value === group.dataset.source);
+    const eligible = eligibleSockets();
+    if (event.target.closest('.add-input')) {
+      for (const opt of allSockets) {
+        const owner = cables[opt.value]?.source;
+        opt.hidden = !eligible.includes(opt) || owner === source.value;
+        opt.textContent = opt.value + (owner ? ` ← ${owner}` : '');
+      }
+      $('no-input').hidden = allSockets.some(opt => !opt.hidden);
+      $('remove-output').hidden = Object.values(cables).some(c => c.source === source.value);
+      show('inputs', `${source.textContent} → Add input`);
+      return;
+    }
     const path = event.target.closest('button[data-route]')?.dataset.route;
-    if (!cables[path] || ![...socket.options].some(opt => opt.value === path)) return;
-    source.value = cables[path].source;
-    socket.value = path;
-    selectCable();
-    mapping.querySelector('input, select').focus();
-  });
+    socket = eligible.find(opt => opt.value === path);
+    if (!socket || cables[path]?.source !== source.value) return;
+    draft = structuredClone(cables[path]);
+    $('socket-label').textContent = socket.dataset.label;
+    edit(); show('route-editor', `${source.textContent} → ${path}`);
+  };
+  $('socket').onclick = event => {
+    socket = event.target.closest('button');
+    if (!socket) return;
+    const existing = cables[socket.value];
+    if (existing) {
+      $('replace-message').textContent = `Move ${socket.value} from ${existing.source} to ${source.textContent} with a new default mapping?`;
+      show('replacement', 'Replace connection');
+    } else connectDefault();
+  };
+  function connectDefault() { cables[socket.value] = newCable(socket.dataset); save(); }
+  $('replace').onclick = connectDefault;
+  for (const c of Object.values(cables)) row(c.source).hidden = false;
+  syncOutputPicker();
 
   function simControls() {
     simulation.disabled = simulation.hidden = $('mode').value !== 'simulate';
@@ -208,7 +249,7 @@ document.addEventListener('DOMContentLoaded', () => {
   simulation.oninput = () => { simControls(); refresh(); };
   function refresh() { htmx.trigger(stage, 'patch-preview'); }
   $('views').onchange = refresh;
-  syncSockets(); simControls();
+  simControls();
   if ($('patch-view').checked) refresh();
   // #stage is also the htmx request owner for user edits. Don't queue polls
   // behind slow renders. Simulated readings refresh only in response to edits.

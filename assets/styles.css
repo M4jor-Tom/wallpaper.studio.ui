@@ -311,23 +311,35 @@ header [data-theme-name="dark"] { display: none; }
 #dock:has(#patch-view:checked) { width: min(840px, 100%); }
 #cfg:not(:has(#patch-view:checked)) #patch,
 #cfg:has(#patch-view:checked) :is(#controls, #moods) { display: none; }
-.patch-heading, .patch-grid { display: grid; gap: var(--space); }
-.patch-heading { grid-template-columns: 1fr auto; align-items: start; }
-.patch-grid { grid-template-columns: 1fr 1.25fr 1fr; }
-.patch-grid section { min-width: 0; border-top: 2px solid var(--accent); padding-top: 8px; }
-#patch h2, #patch h3, #patch p { margin: 0 0 8px; }
-#patch h3 { font: 600 13px/1.6 ui-monospace, monospace; }
+#patch [hidden] { display: none; }
+#patch details { margin-top: var(--space); border-top: 1px solid var(--rule); }
+#patch summary { padding: 12px 0; font: 600 13px/1.6 ui-monospace, monospace; cursor: pointer; }
+#patch-dialog { width: min(26rem, calc(100% - 32px)); max-height: 80vh; border: 1px solid var(--rule); border-radius: 10px; padding: var(--space); background: var(--field); color: var(--ink); box-shadow: var(--lift); }
+#patch-dialog::backdrop { background: #10191f66; }
+#patch-dialog h2 { margin: 0; font: 600 16px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+#patch-dialog header { margin-bottom: 8px; }
+.patch-options { display: grid; }
+#patch-dialog .patch-options button { margin: 2px 0; text-align: left; overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
+#patch #patch-close { min-width: 44px; margin: 0; font-size: 19px; }
 #patch label { display: block; margin: 8px 0 4px; }
 #patch button { background: var(--field); color: var(--ink); border: 1px solid var(--rule); border-radius: 5px; cursor: pointer; min-height: 44px; margin: 4px 4px 4px 0; padding: 6px 12px; }
-#patch #connect { background: var(--accent); color: var(--on-accent); }
+#patch :is(#connect, #replace) { background: var(--accent); color: var(--on-accent); }
+#patch button:enabled:hover { border-color: var(--accent); }
 #patch fieldset { border: 1px solid var(--rule); margin: 12px 0; min-width: 0; }
-.meters { font: 12px/1.5 ui-monospace, monospace; }
+.meters { display: grid; grid-template-columns: auto 1fr; column-gap: var(--space); font: 12px/1.5 ui-monospace, monospace; }
 .meters dt { font-weight: bold; }
 .meters dd { margin: 0 0 6px; overflow-wrap: anywhere; }
 .route-group { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2.5fr); margin: 8px 0; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; }
-#routes .route-source, .route-target span { display: grid; align-content: center; margin: 0; padding: 6px 12px; border: 1px solid var(--rule); border-radius: 5px; background: var(--field); font: inherit; }
+#routes .route-source, .route-target span { display: grid; align-content: center; margin: 0; padding: 6px 12px; min-height: 44px; border: 1px solid var(--rule); border-radius: 5px; background: var(--field); font: inherit; }
+#routes .route-source { width: 100%; height: 100%; border-left: 3px solid var(--accent); text-align: left; }
+.route-target strong { color: var(--accent-2); }
+#routes :is(.add-input, #add-output) { margin: 0; background: transparent; border: 1px dashed var(--dim); color: var(--dim); font: 20px/1 ui-monospace, monospace; }
+#routes .add-input { grid-column: 2; margin-left: 16%; }
+.targets:not(:has(button)) { display: none; }
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .route-group:has(.route-target):not(:hover, :focus-within) .add-input { opacity: 0; }
+}
 #routes .route-target { display: grid; grid-template-columns: 16% minmax(0,1fr); align-items: center; width: 100%; margin: 0; padding: 2px 0; border: 0; background: none; font: inherit; text-align: left; }
 .route-target svg { width: 100%; height: 16px; stroke: var(--accent); stroke-width: 2; fill: none; }
 #routes button:enabled:hover { color: var(--accent); }
 #routes button:disabled { cursor: default; }
-@media (max-width: 650px) { .patch-grid, .patch-heading { grid-template-columns: minmax(0, 1fr); } }

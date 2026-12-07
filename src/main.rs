@@ -207,7 +207,7 @@ fn patch_preview(
         &sampler.descriptions
     };
     for &source in page::SOURCES {
-        let (id, _, unit) = source.display();
+        let (id, label, unit) = source.display();
         let (value, device) = match source {
             Source::Cpu => (samples.cpu, None),
             Source::Ram => (samples.ram, None),
@@ -230,12 +230,18 @@ fn patch_preview(
         if let Some(device) = device {
             text.push_str(&format!(" · {device}"));
         }
-        fragment.readings.push((id.into(), text));
+        fragment.connections.insert(
+            id,
+            RouteGroup {
+                label,
+                reading: text,
+                targets: vec![],
+            },
+        );
     }
     let r = bindings::resolve(&project, &samples)?;
     for (path, result) in r.cables {
-        let (key, label, _) = project.cables[&path].source.display();
-        let input = &fragment.readings.iter().find(|(k, _)| k == key).unwrap().1;
+        let (key, _, _) = project.cables[&path].source.display();
         let value = match result.reason {
             Some(Fallback::Inactive) => "inactive branch · Design".into(),
             Some(Fallback::Unavailable) => "unavailable · Design".into(),
@@ -261,11 +267,8 @@ fn patch_preview(
         };
         fragment
             .connections
-            .entry(key)
-            .or_insert_with(|| RouteGroup {
-                source: format!("{label} · {input}"),
-                targets: vec![],
-            })
+            .get_mut(key)
+            .expect("every sampled source has a row")
             .targets
             .push(RouteTarget {
                 path,
@@ -281,7 +284,6 @@ fn preview(form: &Form, sampler: &mut Sampler) -> Reply {
     let mut fragment = Preview {
         svg: String::new(),
         error: String::new(),
-        readings: vec![],
         connections: Default::default(),
         patch,
     };

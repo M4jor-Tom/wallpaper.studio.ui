@@ -415,7 +415,8 @@ pub struct Page {
 }
 
 pub struct RouteGroup {
-    pub source: String,
+    pub label: &'static str,
+    pub reading: String,
     pub targets: Vec<RouteTarget>,
 }
 
@@ -428,7 +429,6 @@ pub struct RouteTarget {
 #[derive(Template)]
 #[template(path = "preview.html")]
 pub struct Preview {
-    pub readings: Vec<(String, String)>,
     pub connections: std::collections::BTreeMap<&'static str, RouteGroup>,
     pub patch: bool,
     pub svg: String,
@@ -565,7 +565,6 @@ mod tests {
     #[test]
     fn the_error_banner_shows_and_escapes_what_the_renderer_said() {
         let html = Preview {
-            readings: vec![],
             connections: Default::default(),
             patch: false,
             svg: "<svg/>".into(),
