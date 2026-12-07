@@ -1,5 +1,7 @@
 # Reactive wallpapers: Design and Patch Bay
 
+> Historical design. Desktop playback is now outside the editor. **Save project** writes the project file for an external player; see the [README](../../../README.md).
+
 A wallpaper can keep its drawn appearance or respond to the machine. For
 example, the rider's board can spin faster as CPU utilization rises, while the
 spot ink shifts from coral to teal as the battery fills. Neither binding should

@@ -210,12 +210,16 @@ def check(page, url, root):
         assert rpm.input_value() == '31', f'{path} discarded the RPM draft'
         print(f'POST {path}: RPM draft retained')
 
-    submit(page.locator('#apply').click, '/apply')
-    active = root / 'config/wallpaper.studio.bind/active.json'
+    choose('patch-view')
+    add_output(page, 'CPU')
+    connect(page, 'seed')
+    submit(page.get_by_role('button', name='Save project').click, '/save')
+    expect(page.locator('#project-status')).to_have_text('Project saved.')
+    active = root / 'config/wallpaper.studio.ui/active.json'
     project = json.loads(active.read_text())
     assert project['design']['icon'] == {'ship': {}} and project['size'] == [640, 480]
-    assert (root / 'ipc').read_text() == 'msg plugin theta/wallpaper.studio.bind:takeover all apply\n'
-    choose('patch-view')
+    assert project['cables']['seed']['source'] == 'cpu'
+    assert set(project) == {'version', 'size', 'design', 'cables'}
     submit(page.locator('#dl-svg').click, '/download.svg')
     svg, = (root / 'downloads').glob('*.svg')
     assert '-ship-' in svg.name
@@ -231,19 +235,24 @@ def check(page, url, root):
     choose('patch-view')
     assert rpm.is_hidden()
     page.evaluate("document.addEventListener('invalid', e => window.rejected = e.target.name, true)")
-    for button in ['#apply', '#dl-svg']:
+    for button in ['#save-project', '#dl-svg']:
         page.evaluate('window.rejected = null')
         page.locator(button).click()
         assert page.evaluate('window.rejected') == 'icon.punk.rider.spin_rpm'
-    print('Active Punk 31 rejected natively from Patch Bay for Apply and Export')
+    print('Active Punk 31 rejected natively from Patch Bay for Save and Export')
     # Even a POST bypassing native validation must not overwrite Ship.
-    submit(lambda: page.locator('#cfg').evaluate("f => { f.action = '/apply'; f.submit(); }"), '/apply')
-    assert 'Not saved: icon.punk.rider.spin_rpm: expected 0–30' in page.locator('#desktop-status').inner_text()
+    submit(lambda: page.locator('#cfg').evaluate("f => { f.action = '/save'; f.submit(); }"), '/save')
+    assert 'Not saved: icon.punk.rider.spin_rpm: expected 0–30' in page.locator('#project-status').inner_text()
     assert json.loads(active.read_text()) == project
     assert not rpm.evaluate('el => el.checkValidity()'), 'active on a fresh Patch Bay page'
     print('Server refused active 31; saved Ship intact')
+    page.goto(url)
+    expect(page.locator('#f-icon-ship')).to_be_checked()
+    choose('patch-view')
+    expect(chart_route(page, 'seed')).to_be_visible()
+    assert json.loads(page.locator('#cables').input_value()) == project['cables']
     if len(sys.argv) > 1:
-        for file in [active, svg, root / 'ipc']:
+        for file in [active, svg]:
             shutil.copy(file, sys.argv[1])
 
 
@@ -256,9 +265,6 @@ with tempfile.TemporaryDirectory() as tmp:
         os.environ[key] = str(root / name)
     for key in ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS']:
         os.environ.pop(key, None)
-    stub = root / 'noctalia'
-    stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/../ipc"\n')
-    stub.chmod(0o700)
     with subprocess.Popen(['target/debug/wallpaper-studio-ui', '--port', '0'],
                           env={**os.environ, 'PATH': tmp}, stderr=subprocess.PIPE, text=True) as editor:
         try:

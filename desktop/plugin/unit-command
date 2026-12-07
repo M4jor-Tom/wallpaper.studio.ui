@@ -1,9 +1,0 @@
-#!/usr/bin/env bash
-# Manager calls can outlive a service VM. Lock through completion, and never
-# execute an obsolete intent even if its process reaches the lock last.
-set -eu
-intent=$1 verb=$2
-exec 9>"$intent.lock"
-flock 9
-[[ -f $intent && $(<"$intent") == "$verb" ]] || exit 0
-case $verb in start|stop) systemctl --user "$verb" wallpaper-studio-bind.service;; *) exit 2;; esac

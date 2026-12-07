@@ -3,10 +3,9 @@
 
 pub mod bindings;
 mod cfg;
-mod desktop;
 mod effects;
-mod frames;
 mod page;
+mod project;
 mod schema;
 pub mod signals;
 
@@ -117,7 +116,7 @@ fn view(form: Option<&Form>, theme: &'static str, export_error: String) -> Page 
     };
     Page {
         token: &TOKEN,
-        desktop_status: String::new(),
+        project_status: String::new(),
         patch: page::patch(f),
         theme,
         controls: controls(form),
@@ -192,7 +191,7 @@ fn patch_preview(
     sampler: &mut Sampler,
     fragment: &mut Preview,
 ) -> Result<String, String> {
-    let project = desktop::project(form)?;
+    let project = project::from_form(form)?;
     let [w, h] = project.size;
     let simulated = cfg::get(form, "mode") == Some("simulate");
     let samples = if simulated {
@@ -375,9 +374,9 @@ fn download(form: &Form, theme: &'static str, dir: Option<PathBuf>) -> Reply {
     }
 }
 
-fn desktop_page(form: Option<&Form>, theme: &'static str, message: String) -> Reply {
+fn project_page(form: Option<&Form>, theme: &'static str, message: String) -> Reply {
     let mut v = view(form, theme, String::new());
-    v.desktop_status = message;
+    v.project_status = message;
     Reply::html(v.render().expect("the page template renders"))
 }
 
@@ -400,29 +399,29 @@ fn route(
             let Some(path) = active else {
                 return page(None, theme, String::new());
             };
-            let loaded = match desktop::load(path) {
+            let loaded = match project::load(path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     return page(None, theme, String::new());
                 }
                 result => result.map_err(|e| e.to_string()).and_then(|p| {
                     bindings::resolve(&p, &Samples::default())?;
-                    desktop::editor_form(&p).map_err(|e| e.to_string())
+                    project::editor_form(&p).map_err(|e| e.to_string())
                 }),
             };
             match loaded {
                 Ok(form) => page(Some(&form), theme, String::new()),
-                Err(e) => desktop_page(None, theme, format!("Could not reopen applied scene: {e}")),
+                Err(e) => project_page(None, theme, format!("Could not reopen saved project: {e}")),
             }
         }
-        (Method::Post, "/apply") => {
+        (Method::Post, "/save") => {
             let form = cfg::parse(body);
-            let result = desktop::project(&form)
-                .and_then(|p| desktop::save_project(active.ok_or("no config directory")?, &p));
+            let result = project::from_form(&form)
+                .and_then(|p| project::save_project(active.ok_or("no config directory")?, &p));
             let message = match result {
-                Ok(()) => desktop::notify_plugin(),
+                Ok(()) => "Project saved.".into(),
                 Err(e) => format!("Not saved: {e}"),
             };
-            desktop_page(Some(&form), theme_of(cookie), message)
+            project_page(Some(&form), theme_of(cookie), message)
         }
         (Method::Get, "/styles.css") => {
             Reply::new(200, "text/css; charset=utf-8", STYLES.to_string())
@@ -474,11 +473,6 @@ fn route(
 }
 
 fn main() -> std::io::Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("--frames") {
-        return frames::run(
-            &desktop::active_path().ok_or_else(|| std::io::Error::other("no config directory"))?,
-        );
-    }
     let port = std::env::args()
         .skip_while(|a| a != "--port")
         .nth(1)
@@ -490,7 +484,7 @@ fn main() -> std::io::Result<()> {
     eprintln!("wallpaper-studio-ui: http://{host}/");
     // ponytail: one request at a time. A second window would wait its turn;
     // the upgrade is tiny_http's own thread pool.
-    let active = desktop::active_path();
+    let active = project::active_path();
     let mut sampler = Sampler::default();
     for request in server.incoming_requests() {
         serve(request, &mut sampler, &host, active.as_deref());
@@ -528,10 +522,10 @@ fn handle(
         }
         if request
             .as_reader()
-            .take(desktop::MAX_BYTES + 1)
+            .take(project::MAX_BYTES + 1)
             .read_to_string(&mut body)
             .is_err()
-            || body.len() as u64 > desktop::MAX_BYTES
+            || body.len() as u64 > project::MAX_BYTES
         {
             return Reply::new(400, "text/plain", "invalid or oversized form".into());
         }
@@ -579,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_requests_require_the_session_host_origin_and_token() {
+    fn save_requests_require_the_session_host_origin_and_token() {
         let token = format!("token={}", TOKEN.as_str()).leak();
         for (listener, host, origin) in [
             ("127.0.0.1:5173", "127.0.0.1:5173", "http://127.0.0.1:5173"),
@@ -597,13 +591,13 @@ mod tests {
             ] {
                 let mut r = tiny_http::TestRequest::new()
                     .with_method(Method::Post)
-                    .with_path("/apply")
+                    .with_path("/save")
                     .with_body(body)
                     .with_header(Header::from_bytes("Host", h).unwrap());
                 if !o.is_empty() {
                     r = r.with_header(Header::from_bytes("Origin", o).unwrap());
                 }
-                // No config directory: even a regression cannot invoke a real plugin here.
+                // A valid request reaches the save handler, without writing to the host.
                 let reply = handle(&mut r.into(), &mut Sampler::default(), listener, None);
                 assert_eq!(reply.status, status);
                 if status == 200 {
@@ -614,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_custom_size_limits_are_checked_before_rendering() {
+    fn custom_size_limits_are_checked_before_rendering() {
         for size in ["1x1", "32768x512", "512x32768", "32768x32768"] {
             assert!(resolve(&cfg::parse(&format!("res-custom={size}"))).is_ok());
         }
@@ -624,7 +618,7 @@ mod tests {
             assert!(resolve(&cfg::parse(&body)).is_err(), "{size}");
             let dir = tempfile::tempdir().unwrap();
             let active = dir.path().join("active.json");
-            for path in ["/preview", "/apply"] {
+            for path in ["/preview", "/save"] {
                 let r = super::route(
                     &Method::Post,
                     path,

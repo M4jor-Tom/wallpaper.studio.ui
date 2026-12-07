@@ -100,11 +100,7 @@
             in
             pkgs.writeShellApplication {
               inherit name;
-              text = ''
-                if [[ "''${1:-}" == --frames ]]; then
-                  exec ${server}/bin/wallpaper-studio-ui "$@"
-                fi
-              '' + windowed pkgs {
+              text = windowed pkgs {
                 inherit name port;
                 serve = "${server}/bin/wallpaper-studio-ui --port ${port}";
 
@@ -129,14 +125,8 @@
                 query = "?${builtins.baseNameOf server}";
               };
             };
-        } // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
-          bind = pkgs.callPackage ./desktop/package.nix {
-            server = self.packages.${system}.server;
-          };
         }
       );
-
-      homeModules.bind = import ./desktop/home-module.nix { inherit self; };
 
       apps = forAll (
         pkgs:
@@ -186,8 +176,7 @@
       # `nix flake check` on its own only evaluates the outputs -- it would pass
       # on a flake whose package does not build. Pointing it at the package
       # gives it something to realise: the server compiles and its tests run.
-      checks = forAll (pkgs: builtins.intersectAttrs { server = null; bind = null; }
-        self.packages.${pkgs.stdenv.hostPlatform.system});
+      checks = forAll (pkgs: { inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) server; });
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {

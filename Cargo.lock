@@ -614,7 +614,6 @@ dependencies = [
  "form_urlencoded",
  "prost",
  "prost-types",
- "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -1,5 +1,7 @@
 # Reactive Patch Bay Implementation Plan
 
+> Historical plan. The desktop playback tasks are superseded: this repo ships the editor and saves `active.json`, not a desktop plugin or service. See the [README](../../../README.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Author a signal-driven scene in `wallpaper.studio.ui` and keep it playing on a Noctalia desktop after closing the editor.
@@ -70,7 +72,7 @@ Work in two testable milestones: **resolver + desktop-independent editor** (1–
 
 ### 5. Persist Apply and run the generator without the editor
 
-**Files:** create `src/desktop.rs`, `src/frames.rs`; modify `src/main.rs`, `templates/page.html`. **Interfaces:** `POST /apply` persists `Project` at `$XDG_CONFIG_HOME/wallpaper.studio.bind/active.json` (`~/.config` fallback). `wallpaper-studio-ui --frames` is a headless mode of the same installed binary: no window or HTTP listener. It reads the applied project and emits newline-delimited JSON such as `{"svg":"<svg …>…</svg>"}` to stdout. Log diagnostics on stderr only.
+**Files:** create `src/desktop.rs`, `src/frames.rs`; modify `src/main.rs`, `templates/page.html`. **Interfaces:** `POST /apply` persists `Project` at `$XDG_CONFIG_HOME/wallpaper.studio.ui/active.json` (`~/.config` fallback). `wallpaper-studio-ui --frames` is a headless mode of the same installed binary: no window or HTTP listener. It reads the applied project and emits newline-delimited JSON such as `{"svg":"<svg …>…</svg>"}` to stdout. Log diagnostics on stderr only.
 
 - [ ] Write a filesystem test with an injected config dir. Apply a valid project, capture its bytes, attempt a bad apply, assert bytes unchanged. Ensure simulation values are never serialized. A non-Apply route must leave the directory untouched. Run `cargo test desktop` red.
 - [ ] Validate size, document version, Design and cables; write via private temporary file and atomic rename in the same directory. Guard mutating HTTP requests with a per-session token and loopback host/origin checks; a foreign POST must produce no write or IPC. Keep the existing server loopback-only. Report storage failure separately from “saved, plugin not running”. Reopen the applied scene and cables for editing: reconstruct Design controls from known paths/defaults and test round-trip for omitted fields and oneof branches.

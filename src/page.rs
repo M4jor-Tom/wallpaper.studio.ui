@@ -394,7 +394,7 @@ pub fn patch(f: &Form) -> Patch {
 #[template(path = "page.html")]
 pub struct Page {
     pub token: &'static str,
-    pub desktop_status: String,
+    pub project_status: String,
     pub patch: Patch,
     /// "dark", "light", or "" when no cookie has been set yet
     pub theme: &'static str,
@@ -585,7 +585,7 @@ mod tests {
     fn render_page(theme: &'static str, svg: &str) -> String {
         Page {
             token: "test",
-            desktop_status: String::new(),
+            project_status: String::new(),
             patch: patch(&Form::new()),
             theme,
             controls: controls(None),
