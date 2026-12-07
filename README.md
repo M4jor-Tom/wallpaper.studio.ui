@@ -65,7 +65,10 @@ The editor reopens that scene on launch. This versioned JSON file is the handoff
 to an external wallpaper player: `design` holds the scene, `size` the pixel
 dimensions, and `cables` the mappings keyed by target path. Saving does not
 start a player or change the desktop wallpaper. Live and simulated readings
-are never saved. Custom sizes allow 1–32768 pixels per side and an
+are never saved. With a project-capable `wl-svg-bg`, run
+`wl-svg-bg --project "${XDG_CONFIG_HOME:-$HOME/.config}/wallpaper.studio.ui/active.json"`.
+The player follows live readings after you close the editor. Restart it after
+saving a different Design or cable mapping. Custom sizes allow 1–32768 pixels per side and an
 aspect ratio up to 64:1 in either orientation.
 
 ## The two layers

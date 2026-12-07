@@ -284,17 +284,15 @@ pub const SOURCES: &[Source] = &[
     Source::Temperature,
 ];
 
-impl Source {
-    pub fn display(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Cpu => ("cpu", "CPU", "%"),
-            Self::Ram => ("ram", "RAM", "%"),
-            Self::Gpu => ("gpu", "GPU", "%"),
-            Self::Battery => ("battery", "Battery", "%"),
-            Self::Upload => ("upload", "Upload", " Mbit/s"),
-            Self::Download => ("download", "Download", " Mbit/s"),
-            Self::Temperature => ("temperature", "Temperature", " °C"),
-        }
+pub fn source_display(source: Source) -> (&'static str, &'static str, &'static str) {
+    match source {
+        Source::Cpu => ("cpu", "CPU", "%"),
+        Source::Ram => ("ram", "RAM", "%"),
+        Source::Gpu => ("gpu", "GPU", "%"),
+        Source::Battery => ("battery", "Battery", "%"),
+        Source::Upload => ("upload", "Upload", " Mbit/s"),
+        Source::Download => ("download", "Download", " Mbit/s"),
+        Source::Temperature => ("temperature", "Temperature", " °C"),
     }
 }
 
@@ -378,7 +376,7 @@ pub fn patch(f: &Form) -> Patch {
         sources: SOURCES
             .iter()
             .map(|source| {
-                let (id, label, unit) = source.display();
+                let (id, label, unit) = source_display(*source);
                 (
                     id,
                     label,

@@ -4,19 +4,29 @@ version = "0.2.0"
 edition = "2024"
 description = "Browser editor for bgsvg configs -- a server, not a bundle"
 
+[features]
+default = ["editor"]
+editor = ["dep:askama", "dep:form_urlencoded", "dep:tempfile", "dep:tiny_http"]
+
+[[bin]]
+name = "wallpaper-studio-ui"
+path = "src/main.rs"
+required-features = ["editor"]
+
 [dependencies]
-askama = "0.16"
+askama = { version = "0.16", optional = true }
 # The renderer, and the only pin there is: Cargo.lock names the revision.
 # Adopt a newer one with `cargo update -p bgsvg`, then refresh
 # cargoLock.outputHashes in flake.nix -- nix build prints the value it wanted.
 bgsvg = { git = "https://github.com/M4jor-Tom/wallpaper.studio.svg.git" }
-form_urlencoded = "1"
+form_urlencoded = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tiny_http = "0.12"
-tempfile = { version = "3", default-features = false }
+tiny_http = { version = "0.12", optional = true }
+tempfile = { version = "3", default-features = false, optional = true }
 
 [dev-dependencies]
+tempfile = { version = "3", default-features = false }
 # only for the drift test, which decodes bgsvg::params::DESCRIPTOR. Both are
 # already compiled as part of bgsvg itself.
 prost = "0.14"

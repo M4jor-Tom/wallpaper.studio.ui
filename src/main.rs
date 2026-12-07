@@ -1,18 +1,14 @@
 //! The loopback editor. A sampler lives across requests; the Design and patch
 //! draft are rebuilt from one posted form, never from server-side project state.
 
-pub mod bindings;
-mod cfg;
-mod effects;
+use wallpaper_studio_ui::{bindings, cfg, effects, schema, signals};
 mod page;
 mod project;
-mod schema;
-pub mod signals;
 
 use askama::Template;
 use bindings::{BatteryState, Fallback, Samples, Source};
 use cfg::Form;
-use page::{Page, Preview, RouteGroup, RouteTarget, controls};
+use page::{Page, Preview, RouteGroup, RouteTarget, controls, source_display};
 use signals::{Descriptions, Sampler};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -206,7 +202,7 @@ fn patch_preview(
         &sampler.descriptions
     };
     for &source in page::SOURCES {
-        let (id, label, unit) = source.display();
+        let (id, label, unit) = source_display(source);
         let (value, device) = match source {
             Source::Cpu => (samples.cpu, None),
             Source::Ram => (samples.ram, None),
@@ -240,7 +236,7 @@ fn patch_preview(
     }
     let r = bindings::resolve(&project, &samples)?;
     for (path, result) in r.cables {
-        let (key, _, _) = project.cables[&path].source.display();
+        let (key, _, _) = source_display(project.cables[&path].source);
         let value = match result.reason {
             Some(Fallback::Inactive) => "inactive branch · Design".into(),
             Some(Fallback::Unavailable) => "unavailable · Design".into(),
@@ -429,7 +425,7 @@ fn route(
         (Method::Get, "/playback.js") => Reply::new(
             200,
             "text/javascript; charset=utf-8",
-            include_str!("../assets/playback.js").into(),
+            wallpaper_studio_ui::PLAYBACK_JS.into(),
         ),
         (Method::Get, "/patch.js") => Reply::new(
             200,

@@ -73,6 +73,7 @@
                 ./src
                 ./templates
                 ./assets
+                ./tests/project_playback.rs
               ];
             };
 

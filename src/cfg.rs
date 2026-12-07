@@ -12,6 +12,7 @@ use std::borrow::Cow;
 
 pub type Form = Vec<(String, String)>;
 
+#[cfg(feature = "editor")]
 pub fn parse(body: &str) -> Form {
     form_urlencoded::parse(body.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
@@ -126,7 +127,7 @@ fn field_key<'a>(node: &Value, key: &'a str) -> Cow<'a, str> {
     Cow::Borrowed(key)
 }
 
-pub(crate) fn at_path<'a>(cfg: &'a Value, path: &str) -> Option<&'a Value> {
+pub fn at_path<'a>(cfg: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.')
         .try_fold(cfg, |node, key| node.get(field_key(node, key).as_ref()))
 }
@@ -194,7 +195,7 @@ pub fn build(form: &Form) -> Result<Value, String> {
     Ok(cfg)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "editor"))]
 mod tests {
     use super::*;
     use serde_json::json;

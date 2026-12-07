@@ -4,11 +4,11 @@ use crate::cfg::{self, Form};
 use crate::schema::{FIELDS, Field};
 use serde::Deserialize;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-pub const MAX_BYTES: u64 = 1024 * 1024;
+pub use wallpaper_studio_ui::{MAX_BYTES, load_project as load};
 
 pub fn active_path() -> Option<PathBuf> {
     let absolute = |name| {
@@ -30,17 +30,6 @@ pub fn from_form(form: &Form) -> Result<Project, String> {
         cables: serde_json::from_str(cfg::get(form, "cables").unwrap_or("{}"))
             .map_err(|e| format!("Cables: {e}"))?,
     })
-}
-
-pub fn load(path: &Path) -> io::Result<Project> {
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(io::Error::other("saved project exceeds 1 MiB"));
-    }
-    Ok(serde_json::from_slice(&bytes)?)
 }
 
 pub fn save_project(path: &Path, p: &Project) -> Result<(), String> {
