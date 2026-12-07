@@ -163,6 +163,15 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   $('disconnect').onclick = () => { delete cables[socket.value]; save(); };
   source.onchange = socket.onchange = selectCable;
+  // Preview responses replace #routes, so listen on the stable workspace.
+  $('patch').addEventListener('click', event => {
+    const path = event.target.closest('button[data-route]')?.dataset.route;
+    if (!cables[path] || ![...socket.options].some(opt => opt.value === path)) return;
+    source.value = cables[path].source;
+    socket.value = path;
+    selectCable();
+    mapping.querySelector('input, select').focus();
+  });
 
   function simControls() {
     simulation.disabled = simulation.hidden = $('mode').value !== 'simulate';

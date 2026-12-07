@@ -41,7 +41,9 @@ def check_patch_targets(page, url):
     choose('patch-view')
     assert socket.locator(f'option[value="{angle}"]').count() == 0
     assert socket.input_value() == 'seed'
-    expect(page.locator('#routes')).to_contain_text('inactive branch')
+    inactive = page.locator('#routes').get_by_role('button', name=re.compile(re.escape(angle)))
+    expect(inactive).to_contain_text('inactive branch')
+    expect(inactive).to_be_disabled()
     choose('design-view')
     choose('f-overlay-matrix')
     choose('patch-view')
@@ -49,6 +51,50 @@ def check_patch_targets(page, url):
     expect(page.locator('#connect')).to_have_text('Update mapping')
     expect(page.locator('#routes')).to_contain_text('180')
     print('Targets follow Design across mood tabs; Matrix cable resumes after reselection')
+
+
+def check_route_chart(page, url):
+    page.goto(url)
+    page.locator('label[for="patch-view"]').click()
+    page.locator('#mode').select_option('simulate')
+    page.locator('#sim-cpu').fill('50')
+    source, target = page.locator('#source'), page.locator('#socket')
+    routes = page.locator('#routes')
+    start = page.get_by_label('Output start')
+    target.select_option('seed')
+    start.fill('7')
+    page.locator('#connect').click()
+    motion = 'icon.hexatri.motion'
+    target.select_option(motion)
+    page.locator('#connect').click()
+    expect(routes).to_contain_text(motion)
+    cpu = routes.get_by_text('CPU · 50%', exact=True)
+    expect(cpu).to_have_count(1)
+    saved = page.locator('#cables').input_value()
+    source.select_option('ram')
+    cpu.click()  # A shared label must not pick a route.
+    expect(source).to_have_value('ram')
+    routes.get_by_role('button', name=re.compile('seed')).click()
+    expect(source).to_have_value('cpu')
+    expect(target).to_have_value('seed')
+    expect(start).to_have_value('7')
+    expect(start).to_be_focused()
+    routes.get_by_role('button', name=re.compile(motion)).locator('svg').click()
+    expect(target).to_have_value(motion)
+    expect(page.locator('#connect')).to_have_text('Update mapping')
+    assert page.locator('#cables').input_value() == saved
+    page.locator('#disconnect').click()
+    source.select_option('ram')
+    page.locator('#mode').select_option('live')
+    single_source = routes.get_by_role('button', name=re.compile('CPU'))
+    single_source.focus()
+    # Wait for a live poll to replace the focused button.
+    page.wait_for_function('el => !el.isConnected', arg=single_source.element_handle())
+    expect(single_source).to_be_focused()
+    page.keyboard.press('Enter')
+    expect(source).to_have_value('cpu')
+    expect(target).to_have_value('seed')
+    print('Shared CPU branches, target/wire selection, and single-route keyboard selection verified')
 
 
 def check(page, url, root):
@@ -131,6 +177,7 @@ with tempfile.TemporaryDirectory() as tmp:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page()
+                check_route_chart(page, url)
                 check_patch_targets(page, url)
                 check(page, url, root)
                 browser.close()

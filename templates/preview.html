@@ -7,7 +7,16 @@
 {% for (id,text) in readings %}<dd id="reading-{{ id }}" hx-swap-oob="true">{{ text }}</dd>{% endfor %}
 <div id="routes" hx-swap-oob="true">
 {% if !error.is_empty() %}<p>Preview held at the last valid scene.</p>{% else if connections.is_empty() %}<p>No cables connected.</p>{% endif %}
-{% for (source,path,result) in connections %}
-<div class="cable"><span>{{ source }}</span><svg aria-hidden="true" viewBox="0 0 64 16" preserveAspectRatio="none"><path d="M1 4 C32 4 32 12 63 12"/></svg><span>{{ path }} <strong>{{ result }}</strong></span></div>
-{% endfor %}</div>
+{% for (key,group) in connections %}
+<div class="route-group">
+  {% if let [target] = group.targets.as_slice() %}
+  <button type="button" class="route-source" id="route-source-{{ key }}" data-route="{{ target.path }}"{% if target.inactive %} disabled{% endif %}>{{ group.source }}</button>
+  {% else %}<span class="route-source">{{ group.source }}</span>{% endif %}
+  <div>{% for target in group.targets %}
+    <button type="button" class="route-target" id="route-{{ target.path }}" data-route="{{ target.path }}"{% if target.inactive %} disabled{% endif %}>
+      <svg aria-hidden="true" viewBox="0 0 64 16" preserveAspectRatio="none"><path d="M0 4 C32 4 32 12 64 12"/></svg>
+      <span>{{ target.path }} <strong>{{ target.value }}</strong></span>
+    </button>
+  {% endfor %}</div>
+</div>{% endfor %}</div>
 {% endif %}

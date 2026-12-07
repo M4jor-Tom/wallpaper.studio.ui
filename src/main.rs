@@ -12,7 +12,7 @@ pub mod signals;
 use askama::Template;
 use bindings::{BatteryState, Fallback, Samples, Source};
 use cfg::Form;
-use page::{Page, Preview, controls};
+use page::{Page, Preview, RouteGroup, RouteTarget, controls};
 use signals::{Descriptions, Sampler};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -259,7 +259,17 @@ fn patch_preview(
         };
         fragment
             .connections
-            .push((format!("{label} · {input}"), path, value));
+            .entry(key)
+            .or_insert_with(|| RouteGroup {
+                source: format!("{label} · {input}"),
+                targets: vec![],
+            })
+            .targets
+            .push(RouteTarget {
+                path,
+                value,
+                inactive: result.reason == Some(Fallback::Inactive),
+            });
     }
     bgsvg::render_to_string(&r.scene.to_string(), w, h).map_err(|e| e.to_string())
 }
@@ -270,7 +280,7 @@ fn preview(form: &Form, sampler: &mut Sampler) -> Reply {
         svg: String::new(),
         error: String::new(),
         readings: vec![],
-        connections: vec![],
+        connections: Default::default(),
         patch,
     };
     match if patch {

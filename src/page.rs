@@ -412,11 +412,22 @@ pub struct Page {
     pub moods: Vec<Opt>,
 }
 
+pub struct RouteGroup {
+    pub source: String,
+    pub targets: Vec<RouteTarget>,
+}
+
+pub struct RouteTarget {
+    pub path: String,
+    pub value: String,
+    pub inactive: bool,
+}
+
 #[derive(Template)]
 #[template(path = "preview.html")]
 pub struct Preview {
     pub readings: Vec<(String, String)>,
-    pub connections: Vec<(String, String, String)>,
+    pub connections: std::collections::BTreeMap<&'static str, RouteGroup>,
     pub patch: bool,
     pub svg: String,
     pub error: String,
@@ -553,7 +564,7 @@ mod tests {
     fn the_error_banner_shows_and_escapes_what_the_renderer_said() {
         let html = Preview {
             readings: vec![],
-            connections: vec![],
+            connections: Default::default(),
             patch: false,
             svg: "<svg/>".into(),
             error: "rejected <script>".into(),
