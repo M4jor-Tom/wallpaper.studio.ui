@@ -26,8 +26,8 @@ fn item_id(item: Item) -> String {
 }
 
 /// One `display: none` rule per distinct gate, in first-seen order. This is
-/// `cfg::visible` stated as CSS: both read `gates`, so what the reader sees
-/// and what reaches the renderer cannot disagree. The form is never
+/// `cfg::visible` stated as CSS: within a tab, only an active scene item's
+/// settings should show. The form is never
 /// re-rendered on a keystroke, so only the browser can react to a click.
 fn visibility_css() -> String {
     let mut seen = Vec::new();
@@ -62,28 +62,30 @@ fn visibility_css() -> String {
     css
 }
 
-/// The mood filter: an option or toggle only some moods use is hidden unless
-/// one of those moods is on, and unless it is itself checked -- so a scene
-/// that already uses it never loses the control that shows it. With every
-/// mood off the rule matches the same, which leaves the checked options.
-/// Like `visibility_css` it is CSS only: ticking a mood changes nothing the
-/// renderer sees.
-fn mood_filter_css() -> String {
+/// Hide each catalogue entry and its settings outside the tabs it belongs
+/// to. Hidden controls remain in the form, including checked scene items.
+fn mood_tab_css() -> String {
     let mut css = String::new();
     for (key, moods) in MOODS {
-        let Some(i) = item(key) else { continue };
-        let x = item_id(i);
-        let toggles: Vec<String> = moods
+        let tabs: Vec<_> = moods
             .iter()
-            .map(|m| format!("#mood-{}", m.as_str()))
+            .map(|m| format!("#mood-{}:checked", m.as_str()))
             .collect();
-        let off = format!("#cfg:not(:has(:is({}):checked))", toggles.join(", "));
-        // a toggle hides its whole row; a branch hides its radio and label
-        let target = match i {
-            Item::Toggle(_) => format!("[data-field=\"{key}\"]:not(:has(#{x}:checked))"),
-            Item::Branch { .. } => format!(":is(#{x}:not(:checked), #{x}:not(:checked) + label)"),
-        };
-        writeln!(css, "{off} {target} {{ display: none }}").unwrap();
+        let mut targets = format!(r#"[data-field^="{key}."]"#);
+        match item(key) {
+            Some(i @ Item::Branch { .. }) => {
+                let radio = item_id(i);
+                write!(targets, ", #{radio}, #{radio} + label").unwrap();
+            }
+            Some(Item::Toggle(_)) => write!(targets, r#", [data-field="{key}"]"#).unwrap(),
+            None => {} // mood-wide settings have no control of their own
+        }
+        writeln!(
+            css,
+            "#cfg:not(:has({})) :is({targets}) {{ display: none }}",
+            tabs.join(", ")
+        )
+        .unwrap();
     }
     css
 }
@@ -91,19 +93,23 @@ fn mood_filter_css() -> String {
 /// The dock's visibility rules. Printed unescaped in `<head>`: every name in
 /// it is a `FIELDS` or `MOODS` string, checked selector-safe by a test.
 pub fn style() -> String {
-    visibility_css() + &mood_filter_css()
+    visibility_css() + &mood_tab_css()
 }
 
-/// One toggle per mood. They are plain checkboxes of the form so a theme
-/// press, which re-renders from the posted form, keeps them; `cfg::build`
-/// never reads `mood`.
+/// The tab is form state, not scene state: full-page posts keep it, while
+/// `cfg::build` ignores it.
 pub fn moods(form: Option<&Form>) -> Vec<Opt> {
+    let posted = form.and_then(|f| get(f, "mood"));
+    let active = Mood::ALL
+        .into_iter()
+        .find(|m| Some(m.as_str()) == posted)
+        .unwrap_or(Mood::Blueprint);
     Mood::ALL
         .iter()
         .map(|m| Opt {
             id: format!("mood-{}", m.as_str()),
             value: m.as_str().to_string(),
-            checked: form.is_none_or(|f| f.iter().any(|(k, v)| k == "mood" && v == m.as_str())),
+            checked: *m == active,
         })
         .collect()
 }
@@ -277,7 +283,7 @@ pub struct Page {
     pub svg: String,
     /// `style()`: CSS generated from the schema's gates
     pub style: String,
-    /// One checkbox per mood; which of them are on is the browser's alone
+    /// One tab per mood, with exactly one selected
     pub moods: Vec<Opt>,
 }
 
@@ -511,38 +517,50 @@ mod tests {
     }
 
     #[test]
-    fn moods_are_all_on_until_a_form_says_otherwise() {
-        let on = moods(None);
-        assert_eq!(
-            on.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(),
-            ["blueprint", "zine"]
+    fn exactly_one_mood_opens_even_with_a_missing_or_unknown_tab() {
+        for (body, expected) in [
+            ("", "blueprint"),
+            ("mood=other", "blueprint"),
+            ("mood=zine", "zine"),
+        ] {
+            let tabs = moods(Some(&crate::cfg::parse(body)));
+            let selected: Vec<_> = tabs
+                .iter()
+                .filter(|o| o.checked)
+                .map(|o| o.value.as_str())
+                .collect();
+            assert_eq!(selected, [expected]);
+        }
+        let html = render_page("", "");
+        assert!(
+            html.contains(
+                r#"type="radio" id="mood-blueprint" name="mood" value="blueprint" checked"#
+            )
         );
-        assert_eq!(
-            on.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
-            ["mood-blueprint", "mood-zine"]
-        );
-        assert!(on.iter().all(|o| o.checked));
-        let zine = moods(Some(&vec![("mood".into(), "zine".into())]));
-        assert_eq!(
-            zine.iter().map(|o| o.checked).collect::<Vec<_>>(),
-            [false, true]
-        );
-        assert!(moods(Some(&Form::new())).iter().all(|o| !o.checked));
+        assert!(html.contains(r#"type="radio" id="mood-zine" name="mood" value="zine">"#));
     }
 
     #[test]
-    fn the_filter_hides_an_unchecked_option_of_a_mood_that_is_off() {
+    fn leaving_a_mood_hides_its_choices_and_settings_even_when_in_the_scene() {
         let css = style();
-        for line in [
-            "#cfg:not(:has(:is(#mood-blueprint):checked)) :is(#f-icon-ship:not(:checked), #f-icon-ship:not(:checked) + label) { display: none }",
-            "#cfg:not(:has(:is(#mood-blueprint):checked)) [data-field=\"overlay.matrix\"]:not(:has(#f-overlay-matrix:checked)) { display: none }",
+        for (mood, selector) in [
+            ("blueprint", "#f-icon-hexatri + label"),
+            ("blueprint", r#"[data-field^="icon.hexatri."]"#),
+            ("blueprint", r#"[data-field="overlay.matrix"]"#),
+            ("blueprint", r#"[data-field^="overlay.matrix."]"#),
+            ("zine", r#"[data-field^="zine."]"#),
         ] {
-            assert!(css.contains(line), "{line}\n{css}");
+            let outside_tab = format!("#cfg:not(:has(#mood-{mood}:checked))");
+            assert!(
+                css.lines()
+                    .any(|rule| rule.starts_with(&outside_tab) && rule.contains(selector)),
+                "{selector}"
+            );
         }
     }
 
     #[test]
-    fn a_mood_toggle_does_not_trigger_a_preview() {
+    fn switching_mood_tabs_does_not_trigger_a_preview() {
         let html = render_page("", "");
         assert!(html.contains("from:#controls, input delay:100ms from:#export\""));
         assert!(!html.contains("from:#cfg"));

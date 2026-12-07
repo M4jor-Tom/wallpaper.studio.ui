@@ -62,7 +62,7 @@ names, so none of them can render through a different module.
 | layer | holds |
 |---|---|
 | **stage** | the rendered SVG, fixed to the window and cropped to it, at the selected output's aspect ratio |
-| **dock** | one hand-written widget per config field -- a stepper for the seed, a segmented control per enum, a picker for colour, an on/off toggle per mood -- plus the export controls, floating on the render |
+| **dock** | one hand-written widget per config field -- a stepper for the seed, a segmented control per enum, a picker for colour, a tab per mood -- plus the export controls, floating on the render |
 
 A wallpaper is judged full-bleed, so the render is the page rather than a
 picture on it: giving it a column could only letterbox it, since the window's
@@ -70,8 +70,7 @@ aspect ratio is not the output's. The dock is one translucent card over the
 top-left of it -- `--glass` is `--panel` at 86%, which is as transparent as it
 can be and still hold its labels at 4.5:1 over a render of any colour. It is
 `min(320px, 100%)` wide and scrolls inside itself, so the render stays whole at
-every window size and there are no tabs, no draggable dividers, no
-breakpoints of its own.
+every window size.
 
 The config never appears as text: it goes in through the controls, and the
 only thing that comes back out is a render.
@@ -80,14 +79,16 @@ only thing that comes back out is a render.
 
 One page and one form. Every control's `name` is its dotted path into the
 config -- `seed`, `background.trihex.motion`, `overlay.matrix.color` -- so the form is
-the config, spelled the only way a browser can spell one. Typing anywhere in
-it posts the whole form to `/preview` (the mood toggles are the exception: they
-only change which options the dock offers, never the config, so they post
-nothing); the server rebuilds the JSON from those
-paths, renders it, and htmx swaps the SVG into the stage. A config the renderer
-refuses does not blank the stage: the reply carries the reason into the banner
-out of band and tells htmx to swap nothing, so the last good render stays up
-while you finish typing.
+the config, spelled the only way a browser can spell one. Editing a config or
+export field posts the whole form to `/preview`; the server rebuilds the JSON
+from those paths, renders it, and htmx swaps the SVG into the stage. A config
+the renderer refuses does not blank the stage: the reply carries the reason into
+the banner out of band and tells htmx to swap nothing, so the last good render
+stays up while you finish typing.
+
+The dock opens on Blueprint. Switching mood tabs shows that mood's controls
+without posting a preview or changing the scene. You can keep a Blueprint
+ground while choosing a Zine icon, for example. Seed and export are shared.
 
 There is no server-side state. Nothing is remembered between requests -- the
 form that arrives is the whole truth -- so a refresh is a reset to defaults.

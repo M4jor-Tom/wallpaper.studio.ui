@@ -180,8 +180,8 @@ input[type="number"], input[type="color"], input[type="text"], select {
   position: relative;
   display: flex;
   /* a row whose labels outgrow the dock breaks onto a second line (a flex item
-     never shrinks below its text). The 1px gap over --rule is a seam: it keeps
-     two adjacent filled (checked) toggles apart, and separates wrapped lines. */
+     never shrinks below its text). The 1px gap over --rule separates options
+     and wrapped lines. */
   flex-wrap: wrap;
   gap: 1px;
   background: var(--rule);
@@ -280,13 +280,13 @@ input[type="number"], input[type="color"], input[type="text"], select {
   gap: var(--space);
 }
 
-/* Which dock rows show or hide is not written here: `page::style()` generates
-   those rules from `FIELDS` into the page's <head>, so `cfg::visible` and the
-   CSS cannot disagree. */
+/* `page::style()` generates the scene gates and mood-tab visibility rules. */
 
 /* #moods is a direct child of the #cfg grid, so `.seg`'s bottom margin would
    stack on the grid gap and double the space under it. */
 #moods { margin-bottom: 0; }
+#moods .seg-track { border-radius: 5px 5px 0 0; }
+#moods input:checked + label { border-bottom: 3px solid currentColor; }
 
 /* Two buttons, one visible. Each is labelled with the theme it is shown
    *under* -- the one in force, which is what the single old button read -- and

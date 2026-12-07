@@ -690,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_press_keeps_the_mood_toggles() {
+    fn a_theme_press_keeps_the_open_mood_tab() {
         let body = format!("{DEFAULTS}&mood=zine&theme=dark");
         let r = route(&Method::Post, "/theme", &body, None);
         assert!(

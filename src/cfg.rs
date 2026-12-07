@@ -55,9 +55,8 @@ pub fn holds(gate: &Gate, form: &Form) -> bool {
 /// nothing on a ship, a rain angle means nothing with no rain, and a beanie
 /// colour means nothing while the beanie follows the spot ink.
 ///
-/// This decides what reaches the renderer. What the reader sees is decided
-/// by the CSS `page::style()` prints from these same gates, so the two cannot
-/// disagree.
+/// These gates decide what reaches the renderer. The dock applies them too,
+/// then shows only the controls belonging to the open tab.
 pub fn visible(field: &Field, form: &Form) -> bool {
     gates(field).iter().all(|g| holds(g, form))
 }
@@ -415,14 +414,15 @@ mod tests {
     }
 
     #[test]
-    fn the_mood_toggles_never_reach_the_config() {
-        let plain = build(&defaults());
-        let mut one = defaults();
-        one.push(("mood".into(), "blueprint".into()));
-        let mut both = defaults();
-        both.push(("mood".into(), "zine".into()));
-        both.push(("mood".into(), "blueprint".into()));
-        assert_eq!(build(&one), plain);
-        assert_eq!(build(&both), plain);
+    fn a_mixed_scene_is_the_same_on_either_mood_tab() {
+        let scene = |mood| {
+            build(&with(&[
+                ("icon", Some("park")),
+                ("overlay.matrix", Some("on")),
+                ("mood", mood),
+            ]))
+        };
+        assert_eq!(scene(Some("blueprint")), scene(None));
+        assert_eq!(scene(Some("zine")), scene(None));
     }
 }
