@@ -11,7 +11,44 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
+
+
+def check_patch_targets(page, url):
+    page.goto(url)
+    def choose(control):
+        page.locator(f'label[for="{control}"]').click()
+
+    socket = page.locator('#socket')
+    angle = 'overlay.matrix.angle'
+    choose('patch-view')
+    assert socket.locator('option').evaluate_all('opts => opts.map(o => o.value)') == [
+        'seed', 'background.trihex.motion', 'background.trihex.image', 'icon.hexatri.motion'
+    ], 'only default Design elements should be targets'
+    choose('design-view')
+    choose('f-overlay-matrix')
+    choose('mood-zine')  # hides the Matrix controls, not the selected overlay
+    choose('patch-view')
+    socket.select_option(angle)
+    page.locator('#mode').select_option('simulate')
+    page.locator('#sim-cpu').fill('50')
+    page.locator('#connect').click()
+    expect(page.locator('#routes')).to_contain_text('180')
+
+    choose('design-view')
+    choose('mood-blueprint')
+    choose('f-overlay-matrix')
+    choose('patch-view')
+    assert socket.locator(f'option[value="{angle}"]').count() == 0
+    assert socket.input_value() == 'seed'
+    expect(page.locator('#routes')).to_contain_text('inactive branch')
+    choose('design-view')
+    choose('f-overlay-matrix')
+    choose('patch-view')
+    socket.select_option(angle)
+    expect(page.locator('#connect')).to_have_text('Update mapping')
+    expect(page.locator('#routes')).to_contain_text('180')
+    print('Targets follow Design across mood tabs; Matrix cable resumes after reselection')
 
 
 def check(page, url, root):
@@ -21,8 +58,10 @@ def check(page, url, root):
         page.locator(f'label[for="{control}"]').click()
 
     rpm = page.locator('#f-icon-punk-rider-spin_rpm')
+    choose('mood-zine')
     choose('f-icon-punk')
     rpm.fill('31')
+    choose('mood-blueprint')
     choose('f-icon-ship')
     page.locator('#res-custom').fill('640x480')
     assert rpm.is_hidden()
@@ -49,6 +88,7 @@ def check(page, url, root):
     submit(lambda: page.locator('#res-custom').press('Enter'), '/')
     submit(page.locator('[name=theme]:visible').click, '/theme')
     choose('design-view')
+    choose('mood-zine')
     choose('f-icon-punk')
     assert rpm.is_visible() and rpm.input_value() == '31'
     choose('patch-view')
@@ -90,7 +130,9 @@ with tempfile.TemporaryDirectory() as tmp:
             url = re.fullmatch(r'wallpaper-studio-ui: (http://127\.0\.0\.1:\d+/)', line)[1]
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
-                check(browser.new_page(), url, root)
+                page = browser.new_page()
+                check_patch_targets(page, url)
+                check(page, url, root)
                 browser.close()
         finally:
             editor.terminate()

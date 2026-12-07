@@ -27,6 +27,16 @@ document.addEventListener('DOMContentLoaded', () => {
   controls.addEventListener('change', syncDesignValidity);
   syncDesignValidity();
   let draft;
+  const allSockets = [...socket.options];
+  function syncSockets() {
+    const selected = socket.selectedOptions[0];
+    socket.replaceChildren(...allSockets.filter(({dataset: {inactiveWhen}}) =>
+      !inactiveWhen || !controls.matches(inactiveWhen)));
+    if (socket.contains(selected)) selected.selected = true;
+    else socket.selectedIndex = 0; // Seed is always available.
+    if (!draft || socket.selectedOptions[0] !== selected) selectCable();
+  }
+  controls.addEventListener('change', syncSockets);
 
   function button(parent, text, click) {
     const el = document.createElement('button');
@@ -87,7 +97,7 @@ document.addEventListener('DOMContentLoaded', () => {
     $('socket-label').textContent = socket.selectedOptions[0].dataset.label;
     $('disconnect').hidden = !existing;
     $('connect').textContent = !existing ? 'Connect' : existing.source === source.value ? 'Update mapping' : 'Replace';
-    for (const opt of socket.options) opt.textContent = opt.value + (cables[opt.value] ? ` ← ${cables[opt.value].source}` : '');
+    for (const opt of allSockets) opt.textContent = opt.value + (cables[opt.value] ? ` ← ${cables[opt.value].source}` : '');
     edit();
   }
   function edit() {
@@ -168,7 +178,7 @@ document.addEventListener('DOMContentLoaded', () => {
   simulation.oninput = () => { simControls(); refresh(); };
   function refresh() { htmx.trigger(stage, 'patch-preview'); }
   $('views').onchange = refresh;
-  selectCable(); simControls();
+  syncSockets(); simControls();
   if ($('patch-view').checked) refresh();
   // #stage is also the htmx request owner for user edits. Don't queue polls
   // behind slow renders. Simulated readings refresh only in response to edits.

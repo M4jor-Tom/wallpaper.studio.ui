@@ -26,6 +26,30 @@ fn item_id(item: Item) -> String {
     }
 }
 
+/// Selector on #controls when a gate is closed, and the rows it hides.
+fn closed_gate(gate: Gate) -> (String, String) {
+    match gate {
+        Gate::Item(i) => (
+            format!(":not(:has(#{}:checked))", item_id(i)),
+            format!("[data-field^=\"{}.\"]", i.path()),
+        ),
+        Gate::Mood { block, moods } => {
+            let ids: Vec<String> = rows_with(moods)
+                .filter_map(item)
+                .map(|i| format!("#{}", item_id(i)))
+                .collect();
+            (
+                format!(":not(:has(:is({}):checked))", ids.join(", ")),
+                format!("[data-field^=\"{block}.\"]"),
+            )
+        }
+        Gate::Unfollowed(p) => (
+            format!(":has(#{}:checked)", id(&follow_key(p), None)),
+            format!("[data-field=\"{p}\"]"),
+        ),
+    }
+}
+
 /// One `display: none` rule per distinct gate, in first-seen order. This is
 /// `cfg::visible` stated as CSS: within a tab, only an active scene item's
 /// settings should show. The form is never
@@ -38,26 +62,7 @@ fn visibility_css() -> String {
             continue;
         }
         seen.push(gate);
-        let (cond, target) = match gate {
-            Gate::Item(i) => (
-                format!(":not(:has(#{}:checked))", item_id(i)),
-                format!("[data-field^=\"{}.\"]", i.path()),
-            ),
-            Gate::Mood { block, moods } => {
-                let ids: Vec<String> = rows_with(moods)
-                    .filter_map(item)
-                    .map(|i| format!("#{}", item_id(i)))
-                    .collect();
-                (
-                    format!(":not(:has(:is({}):checked))", ids.join(", ")),
-                    format!("[data-field^=\"{block}.\"]"),
-                )
-            }
-            Gate::Unfollowed(p) => (
-                format!(":has(#{}:checked)", id(&follow_key(p), None)),
-                format!("[data-field=\"{p}\"]"),
-            ),
-        };
+        let (cond, target) = closed_gate(gate);
         writeln!(css, "#controls{cond} {target} {{ display: none }}").unwrap();
     }
     css
@@ -295,6 +300,7 @@ impl Source {
 
 pub struct Socket {
     path: &'static str,
+    inactive_when: String,
     label: &'static str,
     kind: &'static str,
     choices: String,
@@ -344,6 +350,13 @@ pub fn patch(f: &Form) -> Patch {
             };
             Socket {
                 path: field.path(),
+                // As in bindings::selectors, a cable may supply a following color.
+                inactive_when: gates(field)
+                    .into_iter()
+                    .filter(|g| !matches!(g, Gate::Unfollowed(_)))
+                    .map(|g| closed_gate(g).0)
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 label,
                 kind,
                 choices,
