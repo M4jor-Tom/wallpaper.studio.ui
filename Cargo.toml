@@ -14,7 +14,7 @@ path = "src/main.rs"
 required-features = ["editor"]
 
 [dependencies]
-askama = { version = "0.16", optional = true }
+askama = { version = "0.16", default-features = false, features = ["derive", "std"], optional = true }
 # The renderer, and the only pin there is: Cargo.lock names the revision.
 # Adopt a newer one with `cargo update -p bgsvg`, then refresh
 # cargoLock.outputHashes in flake.nix -- nix build prints the value it wanted.

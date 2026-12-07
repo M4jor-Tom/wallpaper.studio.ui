@@ -83,7 +83,7 @@
               # Refresh this after `cargo update -p bgsvg`; nix build prints
               # the value it wanted.
               outputHashes = {
-                "bgsvg-0.1.0" = "sha256-BSB1EIAeUS/JGuE3NvfbtwSf43C+SNrdKHgz5Adm/TY=";
+                "bgsvg-0.1.0" = "sha256-aTHaXvceLIn/LBdmt+xPETK/+nPcT6dSeN1GEJ1AgfU=";
               };
             };
 
