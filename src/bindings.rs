@@ -179,8 +179,11 @@ enum Target<'a> {
     CssColor,
 }
 
-fn validate_color(color: &str, alpha: bool) -> Result<(), String> {
-    if alpha {
+fn validate_color(target: Target<'_>, color: &str) -> Result<(), String> {
+    if matches!(target, Target::CssColor) && color.trim() != color {
+        return Err("expected a hex color without surrounding whitespace".into());
+    }
+    if target.alpha() {
         hex_rgba(color).map(drop)
     } else {
         hex_rgb(color).map(drop)
@@ -195,7 +198,7 @@ fn validate_value(target: Target<'_>, value: &Value) -> Result<(), String> {
                 && (!field.integral() || value.as_i64().is_some())
         }),
         Target::CssColor | Target::Scene(Field::Color { .. }) => {
-            return validate_color(value.as_str().ok_or("expected a color")?, target.alpha());
+            return validate_color(target, value.as_str().ok_or("expected a color")?);
         }
         Target::Scene(Field::Enum { values, .. }) => {
             value.as_str().is_some_and(|s| values.contains(&s))
@@ -233,7 +236,7 @@ impl Mapping {
                 }
                 stops
                     .iter()
-                    .try_for_each(|s| validate_color(&s.value, target.alpha()))
+                    .try_for_each(|s| validate_color(target, &s.value))
             }
             (
                 Self::Threshold { stops },
@@ -325,7 +328,7 @@ impl Cable {
         match resolve_one(target, self, samples, None)?.mapped {
             None => Ok(None),
             Some(Value::Number(n)) => Ok(Some(n.to_string())),
-            Some(Value::String(hex)) => Ok(Some(hex.trim().to_ascii_lowercase())),
+            Some(Value::String(hex)) => Ok(Some(hex.to_ascii_lowercase())),
             _ => Err("expected a CSS number or color".into()),
         }
     }
@@ -474,6 +477,18 @@ mod tests {
         );
         sample.battery_state = Some(BatteryState::NoBattery);
         assert_eq!(cable.css_value(&sample).unwrap(), None);
+    }
+
+    #[test]
+    fn css_colors_are_strict_even_on_unused_branches() {
+        let mut cable: Cable =
+            serde_json::from_value(ramp("battery", [" #ff0000", "#00ff00"])).unwrap();
+        assert!(cable.css_value(&Samples::default()).is_err());
+        cable = serde_json::from_value(ramp("battery", ["#ff0000", "#00ff00"])).unwrap();
+        cable
+            .overrides
+            .insert(BatteryState::Plugged, json!("#123456 "));
+        assert!(cable.css_value(&Samples::default()).is_err());
     }
 
     #[test]
