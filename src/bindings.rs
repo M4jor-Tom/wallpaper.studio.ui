@@ -147,6 +147,10 @@ fn map_range(x: f64, [lo, hi]: [f64; 2], [a, b]: [f64; 2]) -> f64 {
     if x >= hi {
         return b;
     }
+    if (b - a).is_infinite() {
+        let t = fraction(x, [lo, hi]);
+        return a * (1. - t) + b * t;
+    }
     let span = hi - lo;
     let scaled = (x - lo) * (b - a);
     // Divide last: normalizing 58/100 first loses the 14.5 tie on 0–25 RPM.
@@ -168,25 +172,35 @@ fn positions<T>(stops: &[Stop<T>]) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_color(color: &str, def: &str) -> Result<(), String> {
-    if def.len() == 9 {
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Scene(&'a Field),
+    CssNumber,
+    CssColor,
+}
+
+fn validate_color(color: &str, alpha: bool) -> Result<(), String> {
+    if alpha {
         hex_rgba(color).map(drop)
     } else {
         hex_rgb(color).map(drop)
     }
 }
 
-fn validate_value(field: &Field, value: &Value) -> Result<(), String> {
-    let valid = match field {
-        Field::Number { min, max, .. } => value.as_f64().is_some_and(|n| {
+fn validate_value(target: Target<'_>, value: &Value) -> Result<(), String> {
+    let valid = match target {
+        Target::CssNumber => value.as_f64().is_some_and(f64::is_finite),
+        Target::Scene(field @ Field::Number { min, max, .. }) => value.as_f64().is_some_and(|n| {
             (*min as f64..=*max as f64).contains(&n)
                 && (!field.integral() || value.as_i64().is_some())
         }),
-        Field::Color { def, .. } => {
-            return validate_color(value.as_str().ok_or("expected a color")?, def);
+        Target::CssColor | Target::Scene(Field::Color { .. }) => {
+            return validate_color(value.as_str().ok_or("expected a color")?, target.alpha());
         }
-        Field::Enum { values, .. } => value.as_str().is_some_and(|s| values.contains(&s)),
-        Field::Flag { .. } => value.is_boolean(),
+        Target::Scene(Field::Enum { values, .. }) => {
+            value.as_str().is_some_and(|s| values.contains(&s))
+        }
+        Target::Scene(Field::Flag { .. }) => value.is_boolean(),
         _ => false,
     };
     if valid {
@@ -196,39 +210,52 @@ fn validate_value(field: &Field, value: &Value) -> Result<(), String> {
     }
 }
 
+impl Target<'_> {
+    fn alpha(self) -> bool {
+        matches!(self, Self::CssColor)
+            || matches!(self, Self::Scene(Field::Color { def, .. }) if def.len() == 9)
+    }
+}
+
 impl Mapping {
-    fn validate(&self, field: &Field) -> Result<(), String> {
-        match (self, field) {
-            (Self::Range { out }, Field::Number { min, max, .. })
+    fn validate(&self, target: Target<'_>) -> Result<(), String> {
+        match (self, target) {
+            (Self::Range { out }, Target::CssNumber) if out.iter().all(|n| n.is_finite()) => Ok(()),
+            (Self::Range { out }, Target::Scene(Field::Number { min, max, .. }))
                 if out.iter().all(|n| (*min as f64..=*max as f64).contains(n)) =>
             {
                 Ok(())
             }
-            (Self::ColorRamp { stops }, Field::Color { def, .. }) => {
+            (Self::ColorRamp { stops }, Target::CssColor | Target::Scene(Field::Color { .. })) => {
                 positions(stops)?;
                 if stops.len() < 2 {
                     return Err("a color ramp needs two or more stops".into());
                 }
-                stops.iter().try_for_each(|s| validate_color(&s.value, def))
+                stops
+                    .iter()
+                    .try_for_each(|s| validate_color(&s.value, target.alpha()))
             }
-            (Self::Threshold { stops }, Field::Flag { .. } | Field::Enum { .. }) => {
+            (
+                Self::Threshold { stops },
+                Target::CssNumber | Target::Scene(Field::Flag { .. } | Field::Enum { .. }),
+            ) => {
                 positions(stops)?;
                 if stops[0].at != 0. {
                     return Err("thresholds must start at zero".into());
                 }
                 stops
                     .iter()
-                    .try_for_each(|s| validate_value(field, &s.value))
+                    .try_for_each(|s| validate_value(target, &s.value))
             }
             _ => Err("wrong mapping kind or output range for target".into()),
         }
     }
 
-    fn apply(&self, field: &Field, x: f64, bounds: [f64; 2]) -> Value {
+    fn apply(&self, target: Target<'_>, x: f64, bounds: [f64; 2]) -> Value {
         match self {
             Self::Range { out } => {
                 let n = map_range(x, bounds, *out);
-                if field.integral() {
+                if matches!(target, Target::Scene(field) if field.integral()) {
                     json!(n.round() as i64)
                 } else {
                     json!(n)
@@ -287,19 +314,36 @@ fn selectors(design: &Value) -> Form {
         .collect()
 }
 
+impl Cable {
+    /// Resolve a standalone number or hex color without constructing a scene.
+    /// Absence removes the custom property, allowing the author's CSS fallback.
+    pub fn css_value(&self, samples: &Samples) -> Result<Option<String>, String> {
+        let target = match self.map {
+            Mapping::ColorRamp { .. } => Target::CssColor,
+            Mapping::Range { .. } | Mapping::Threshold { .. } => Target::CssNumber,
+        };
+        match resolve_one(target, self, samples, None)?.mapped {
+            None => Ok(None),
+            Some(Value::Number(n)) => Ok(Some(n.to_string())),
+            Some(Value::String(hex)) => Ok(Some(hex.trim().to_ascii_lowercase())),
+            _ => Err("expected a CSS number or color".into()),
+        }
+    }
+}
+
 fn resolve_one(
-    field: &Field,
+    target: Target<'_>,
     cable: &Cable,
     samples: &Samples,
     inactive: Option<Fallback>,
 ) -> Result<CableResult, String> {
     let bounds = bounds(cable)?;
-    cable.map.validate(field)?;
+    cable.map.validate(target)?;
     if !cable.overrides.is_empty() && cable.source != Source::Battery {
         return Err("state overrides require a battery source".into());
     }
     for value in cable.overrides.values() {
-        validate_value(field, value)?;
+        validate_value(target, value)?;
     }
     let reading = samples.reading(cable.source);
     let battery_state = if cable.source == Source::Battery {
@@ -310,7 +354,7 @@ fn resolve_one(
     let (mapped, reason) = if inactive.is_none() {
         let mapped = battery_state
             .and_then(|s| cable.overrides.get(&s).cloned())
-            .or_else(|| reading.map(|x| cable.map.apply(field, x, bounds)));
+            .or_else(|| reading.map(|x| cable.map.apply(target, x, bounds)));
         let reason = mapped.is_none().then_some(Fallback::Unavailable);
         (mapped, reason)
     } else {
@@ -355,8 +399,8 @@ pub fn resolve(project: &Project, samples: &Samples) -> Result<Resolved, String>
         } else {
             None
         };
-        let result =
-            resolve_one(field, cable, samples, inactive).map_err(|e| format!("{path}: {e}"))?;
+        let result = resolve_one(Target::Scene(field), cable, samples, inactive)
+            .map_err(|e| format!("{path}: {e}"))?;
         if let Some(value) = &result.mapped {
             cfg::set(&mut scene, path, value.clone());
         }
@@ -408,6 +452,47 @@ mod tests {
     }
     fn threshold(value: Value) -> Value {
         json!({"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":value}]}})
+    }
+
+    #[test]
+    fn css_uses_the_same_ramps_without_a_scene() {
+        let cable: Cable = serde_json::from_value(ramp("battery", ["#ff0000", "#00ff00"])).unwrap();
+        let mut sample = Samples::default();
+        assert_eq!(cable.css_value(&sample).unwrap(), None);
+        sample.battery_charge = Some(50.);
+        assert_eq!(
+            cable.css_value(&sample).unwrap().as_deref(),
+            Some("#808000")
+        );
+        let project = project(
+            json!({"overlay":{"matrix":{}}}),
+            json!({"overlay.matrix.color":cable}),
+        );
+        assert_eq!(
+            resolve(&project, &sample).unwrap().scene["overlay"]["matrix"]["color"],
+            cable.css_value(&sample).unwrap().unwrap()
+        );
+        sample.battery_state = Some(BatteryState::NoBattery);
+        assert_eq!(cable.css_value(&sample).unwrap(), None);
+    }
+
+    #[test]
+    fn css_numbers_are_continuous_or_stepped_and_never_arbitrary_text() {
+        let sample = Samples {
+            cpu: Some(50.),
+            ..Samples::default()
+        };
+        let numeric: Cable = serde_json::from_value(range("cpu", [1, 0])).unwrap();
+        assert_eq!(numeric.css_value(&sample).unwrap().as_deref(), Some("0.5"));
+        let mut steps: Cable = serde_json::from_value(json!({"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":0},{"at":0.5,"value":1}]}})).unwrap();
+        assert_eq!(steps.css_value(&sample).unwrap().as_deref(), Some("1"));
+        steps.source = Source::Battery;
+        steps
+            .overrides
+            .insert(BatteryState::Plugged, json!("0;color:red"));
+        assert!(steps.css_value(&Samples::default()).is_err());
+        let bad: Cable = serde_json::from_value(threshold(json!(true))).unwrap();
+        assert!(bad.css_value(&sample).is_err());
     }
 
     #[test]
