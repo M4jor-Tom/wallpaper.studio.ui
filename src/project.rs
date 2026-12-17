@@ -1,5 +1,5 @@
 //! The saved project contains no session, preview or sensor state.
-use crate::bindings::{self, Project, Samples};
+use crate::bindings::{self, Project};
 use crate::cfg::{self, Form};
 use crate::schema::{FIELDS, Field};
 use serde::Deserialize;
@@ -7,8 +7,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-
-pub use wallpaper_studio_ui::{MAX_BYTES, load_project as load};
+use wallpaper_bind::Samples;
+pub use wallpaper_studio_project::{MAX_BYTES, load_project as load};
 
 pub fn active_path() -> Option<PathBuf> {
     let absolute = |name| {
@@ -77,7 +77,7 @@ pub fn editor_form(p: &Project) -> serde_json::Result<Form> {
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|v| !v.is_empty());
-                if color.is_none() && follow.is_some() {
+                if color.is_none() && *follow {
                     form.push((cfg::follow_key(path), "on".into()));
                 }
                 if def.len() == 9
@@ -136,10 +136,11 @@ pub fn editor_form(p: &Project) -> serde_json::Result<Form> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cfg, route, signals::Sampler};
+    use crate::{cfg, route};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use tiny_http::Method;
+    use wallpaper_bind::Sampler;
 
     #[test]
     fn integral_input_accepts_exponents_but_never_rounds_or_clamps() {

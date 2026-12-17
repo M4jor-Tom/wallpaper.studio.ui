@@ -1,19 +1,20 @@
 //! The loopback editor. A sampler lives across requests; the Design and patch
 //! draft are rebuilt from one posted form, never from server-side project state.
 
-use wallpaper_studio_ui::{bindings, cfg, effects, schema, signals};
+mod cfg;
 mod page;
 mod project;
 
 use askama::Template;
-use bindings::{BatteryState, Fallback, Samples, Source};
+use bindings::Fallback;
 use cfg::Form;
 use page::{Page, Preview, RouteGroup, RouteTarget, controls, source_display};
-use signals::{Descriptions, Sampler};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tiny_http::{Header, Method, Request, Response, Server};
+use wallpaper_bind::{BatteryState, Descriptions, Sampler, Samples, Source};
+use wallpaper_studio_project::{bindings, effects, schema};
 
 const STYLES: &str = include_str!("../assets/styles.css");
 const HTMX: &str = include_str!("../assets/htmx.min.js");
@@ -425,7 +426,7 @@ fn route(
         (Method::Get, "/playback.js") => Reply::new(
             200,
             "text/javascript; charset=utf-8",
-            wallpaper_studio_ui::PLAYBACK_JS.into(),
+            wallpaper_studio_project::PLAYBACK_JS.into(),
         ),
         (Method::Get, "/patch.js") => Reply::new(
             200,
@@ -755,6 +756,38 @@ mod tests {
 
     const PATCH_DESIGN: &str = "icon=punk&icon.punk.rider.spin_rpm=6";
     const PATCH: &str = r#"view=patch&mode=simulate&sim-cpu=50&cables={"icon.punk.rider.spin_rpm":{"source":"cpu","map":{"kind":"range","out":[2,24]}}}"#;
+
+    #[test]
+    fn saved_project_and_editor_preview_agree_for_a_fixed_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("active.json");
+        let body = format!("{PATCH_DESIGN}&{PATCH}&res-custom=640x360");
+        let saved = super::route(
+            &Method::Post,
+            "/save",
+            &body,
+            None,
+            &mut Sampler::default(),
+            Some(&path),
+        );
+        assert!(saved.body.contains("Project saved."));
+        let mut frames = wallpaper_studio_project::Frames::new(
+            wallpaper_studio_project::load_project(&path).unwrap(),
+        );
+        let sample = Samples {
+            cpu: Some(50.),
+            ..Samples::default()
+        };
+        let svg = frames.step(&sample).unwrap().unwrap();
+        let preview = post("/preview", &body);
+        assert!(preview.body.contains("13 RPM"));
+        let (preview_svg, _) = preview.body.split_once("<!--preview-status-->").unwrap();
+        assert_eq!(preview_svg.trim(), svg.trim());
+        assert_eq!(
+            get("/playback.js").body,
+            wallpaper_studio_project::PLAYBACK_JS
+        );
+    }
 
     #[test]
     fn patch_preview_resolves_a_simulated_cable_and_unplugs_to_design() {

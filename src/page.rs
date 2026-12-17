@@ -1,12 +1,53 @@
 //! The view model. Every control is resolved to exactly what the template
 //! prints, so the template branches on a variant and never computes.
 
-use crate::bindings::Source;
 use crate::cfg::{Form, follow_key, get, picker_alpha};
 use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use askama::Template;
 use bgsvg::mood::{MOODS, Mood};
 use std::fmt::Write;
+use wallpaper_bind::Source;
+
+fn label(path: &str) -> &'static str {
+    match path {
+        "seed" => "Seed",
+        "background" => "Background",
+        "background.trihex.motion" => "Background motion",
+        "background.trihex.image" => "Background image",
+        "background.summit.snow" | "background.treeline.snow" | "background.halfpipe.snow" => {
+            "Snow"
+        }
+        "icon" => "Icon",
+        "icon.hexatri.motion" => "Icon motion",
+        "icon.punk.rider.gear" | "icon.park.rider.gear" | "icon.local.rider.gear" => "Gear",
+        "icon.punk.rider.spin_rpm" | "icon.park.rider.spin_rpm" | "icon.local.rider.spin_rpm" => {
+            "Spin (turns a minute)"
+        }
+        "icon.punk.rider.counter_clockwise"
+        | "icon.park.rider.counter_clockwise"
+        | "icon.local.rider.counter_clockwise" => "Spin counter-clockwise",
+        "icon.punk.rider.motion" | "icon.park.rider.motion" | "icon.local.rider.motion" => {
+            "Head motion"
+        }
+        "icon.punk.rider.bpm" | "icon.park.rider.bpm" | "icon.local.rider.bpm" => "Beat (bpm)",
+        "icon.punk.crest_wave" => "Crest wave",
+        "icon.punk.rainbow_flow" => "Rainbow flow",
+        "icon.punk.chatter" => "Chatter",
+        "icon.punk.eyes" => "Eyes",
+        "icon.park.pompom" => "Pompom",
+        "icon.park.lens_flow" => "Lens flow",
+        "icon.park.glint" | "icon.local.glint" => "Glint",
+        "icon.park.breath" | "icon.local.breath" => "Breath",
+        "icon.park.beanie" => "Beanie",
+        "icon.local.beard_wind" => "Beard wind",
+        "icon.local.frost" => "Frost",
+        "zine.spot" => "Spot ink",
+        "overlay.matrix" => "Matrix rain",
+        "overlay.matrix.angle" => "Rain angle",
+        "overlay.matrix.color" => "Rain colour",
+        _ => panic!("missing editor label for {path}"),
+    }
+}
 
 /// `f-background-trihex-motion`, `f-icon-ship` -- the ids the CSS uses.
 fn id(path: &str, value: Option<&str>) -> String {
@@ -192,82 +233,73 @@ pub fn controls(form: Option<&Form>) -> Vec<Control> {
     let value = |path: &str| form.and_then(|f| get(f, path));
     FIELDS
         .iter()
-        .map(|field| match field {
-            Field::Number {
-                path,
-                label,
-                min,
-                max,
-                def,
-            } => Control::Number {
-                id: id(path, None),
-                name: path,
-                label,
-                min: *min,
-                max: *max,
-                step: field.number_step(),
-                value: value(path)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| def.to_string()),
-            },
-            Field::Enum {
-                path,
-                label,
-                values,
-                def,
-            } => radios(path, label, values, value(path).unwrap_or(def)),
-            Field::Choice {
-                path,
-                label,
-                branches,
-                def,
-            } => radios(path, label, branches, value(path).unwrap_or(def)),
-            Field::Toggle { path, label, def } => Control::Toggle {
-                id: id(path, None),
-                name: path,
-                label,
-                checked: match form {
-                    Some(f) => get(f, path).is_some(),
-                    None => *def,
-                },
-            },
-            Field::Flag { path, label } => Control::Toggle {
-                id: id(path, None),
-                name: path,
-                label,
-                checked: value(path).is_some(),
-            },
-            Field::Color {
-                path,
-                label,
-                def,
-                follow: follow_label,
-            } => {
-                // the posted value is #rrggbb; the output shows the value the
-                // config will carry, from the function that builds it, so the
-                // two cannot disagree
-                let alpha = picker_alpha(form, path, def);
-                let swatch = value(path).unwrap_or(&def[..7]);
-                let full = format!("{swatch}{}", alpha.unwrap_or(""));
-                Control::Color {
+        .map(|field| {
+            let label = label(field.path());
+            match field {
+                Field::Number {
+                    path,
+                    min,
+                    max,
+                    def,
+                } => Control::Number {
                     id: id(path, None),
                     name: path,
                     label,
-                    swatch: swatch.into(),
-                    alpha: alpha.map(str::to_owned),
-                    full,
-                    // checked on a first GET, else as posted: unchecked
-                    // checkboxes are not sent
-                    // its id comes from its form key, as every control's does
-                    follow: follow_label.map(|label| {
-                        let name = follow_key(path);
-                        Follow {
-                            id: id(&name, None),
-                            checked: form.is_none_or(|f| get(f, &name).is_some()),
-                            name,
-                            label,
-                        }
-                    }),
+                    min: *min,
+                    max: *max,
+                    step: if field.integral() { "1" } else { "any" },
+                    value: value(path)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| def.to_string()),
+                },
+                Field::Enum { path, values, def }
+                | Field::Choice {
+                    path,
+                    branches: values,
+                    def,
+                } => radios(path, label, values, value(path).unwrap_or(def)),
+                Field::Toggle { path, def } => Control::Toggle {
+                    id: id(path, None),
+                    name: path,
+                    label,
+                    checked: match form {
+                        Some(f) => get(f, path).is_some(),
+                        None => *def,
+                    },
+                },
+                Field::Flag { path } => Control::Toggle {
+                    id: id(path, None),
+                    name: path,
+                    label,
+                    checked: value(path).is_some(),
+                },
+                Field::Color { path, def, follow } => {
+                    // the posted value is #rrggbb; the output shows the value the
+                    // config will carry, from the function that builds it, so the
+                    // two cannot disagree
+                    let alpha = picker_alpha(form, path, def);
+                    let swatch = value(path).unwrap_or(&def[..7]);
+                    let full = format!("{swatch}{}", alpha.unwrap_or(""));
+                    Control::Color {
+                        id: id(path, None),
+                        name: path,
+                        label,
+                        swatch: swatch.into(),
+                        alpha: alpha.map(str::to_owned),
+                        full,
+                        // checked on a first GET, else as posted: unchecked
+                        // checkboxes are not sent
+                        // its id comes from its form key, as every control's does
+                        follow: follow.then_some("Beanie follows spot ink").map(|label| {
+                            let name = follow_key(path);
+                            Follow {
+                                id: id(&name, None),
+                                checked: form.is_none_or(|f| get(f, &name).is_some()),
+                                name,
+                                label,
+                            }
+                        }),
+                    }
                 }
             }
         })
@@ -323,28 +355,16 @@ pub fn patch(f: &Form) -> Patch {
         .iter()
         .filter(|f| f.bindable())
         .map(|field| {
-            let (label, kind, choices, min, max, default) = match field {
-                Field::Number {
-                    label,
-                    min,
-                    max,
-                    def,
-                    ..
-                } => (label, "range", String::new(), *min, *max, def.to_string()),
-                Field::Color { label, def, .. } => {
-                    (label, "color_ramp", String::new(), 0, 0, def.to_string())
+            let label = label(field.path());
+            let (kind, choices, min, max, default) = match field {
+                Field::Number { min, max, def, .. } => {
+                    ("range", String::new(), *min, *max, def.to_string())
                 }
-                Field::Flag { label, .. } => (
-                    label,
-                    "threshold",
-                    "false true".into(),
-                    0,
-                    0,
-                    "false".into(),
-                ),
-                Field::Enum {
-                    label, values, def, ..
-                } => (label, "threshold", values.join(" "), 0, 0, def.to_string()),
+                Field::Color { def, .. } => ("color_ramp", String::new(), 0, 0, def.to_string()),
+                Field::Flag { .. } => ("threshold", "false true".into(), 0, 0, "false".into()),
+                Field::Enum { values, def, .. } => {
+                    ("threshold", values.join(" "), 0, 0, def.to_string())
+                }
                 _ => unreachable!("structural controls are not sockets"),
             };
             Socket {
@@ -363,7 +383,7 @@ pub fn patch(f: &Form) -> Patch {
                 min,
                 max,
                 default,
-                step: field.number_step(),
+                step: if field.integral() { "1" } else { "any" },
             }
         })
         .collect();
@@ -446,6 +466,13 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no segmented control named {name}"))
+    }
+
+    #[test]
+    fn every_semantic_field_has_an_editor_label() {
+        for f in FIELDS {
+            assert!(!label(f.path()).is_empty(), "{}", f.path());
+        }
     }
 
     #[test]

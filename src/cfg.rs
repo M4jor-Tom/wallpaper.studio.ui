@@ -6,13 +6,13 @@
 //! object outlived every edit; a config built fresh per request only ever has
 //! to decline to add.
 
-use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
+use crate::schema::{FIELDS, Field};
 use serde_json::{Value, json};
-use std::borrow::Cow;
+pub use wallpaper_studio_project::path::at_path;
+use wallpaper_studio_project::path::set;
 
 pub type Form = Vec<(String, String)>;
 
-#[cfg(feature = "editor")]
 pub fn parse(body: &str) -> Form {
     form_urlencoded::parse(body.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
@@ -29,30 +29,6 @@ pub fn follow_key(path: &str) -> String {
     format!("{path}.follow")
 }
 
-/// Whether the reader has this item on.
-fn is_on(item: Item, form: &Form) -> bool {
-    match item {
-        // an absent choice means the default branch, which is what the radio
-        // renders checked -- answering "is the branch posted" instead would
-        // hide fields under a branch the reader can see selected
-        Item::Branch {
-            choice,
-            branch,
-            def,
-        } => get(form, choice).unwrap_or(def) == branch,
-        Item::Toggle(t) => get(form, t).is_some(),
-    }
-}
-
-/// Whether one gate lets its field through for this form.
-pub fn holds(gate: &Gate, form: &Form) -> bool {
-    match gate {
-        Gate::Item(i) => is_on(*i, form),
-        Gate::Mood { moods, .. } => rows_with(moods).filter_map(item).any(|i| is_on(i, form)),
-        Gate::Unfollowed(p) => get(form, &follow_key(p)).is_none(),
-    }
-}
-
 /// A field is offered only when all its gates hold -- an icon motion means
 /// nothing on a ship, a rain angle means nothing with no rain, and a beanie
 /// colour means nothing while the beanie follows the spot ink.
@@ -60,7 +36,11 @@ pub fn holds(gate: &Gate, form: &Form) -> bool {
 /// These gates decide what reaches the renderer. The dock applies them too,
 /// then shows only the controls belonging to the open tab.
 pub fn visible(field: &Field, form: &Form) -> bool {
-    gates(field).iter().all(|g| holds(g, form))
+    crate::schema::visible(
+        field,
+        |p| get(form, p),
+        |p| get(form, &follow_key(p)).is_some(),
+    )
 }
 
 /// Native RGB pickers can't carry opacity. For RGBA fields keep a separate
@@ -106,49 +86,6 @@ fn parse_number(field: &Field, raw: &str) -> Result<serde_json::Number, String> 
     Ok(serde_json::Number::from_f64(n).expect("bounded finite number"))
 }
 
-// Protobuf JSON accepts both the schema name and lowerCamelCase. Use the
-// spelling already in the document so reading and patching agree.
-fn field_key<'a>(node: &Value, key: &'a str) -> Cow<'a, str> {
-    if let Some((head, tail)) = key.split_once('_')
-        && node.get(key).is_none()
-    {
-        let mut alias = head.to_owned();
-        for word in tail.split('_') {
-            let mut chars = word.chars();
-            if let Some(c) = chars.next() {
-                alias.push(c.to_ascii_uppercase());
-                alias.push_str(chars.as_str());
-            }
-        }
-        if node.get(&alias).is_some() {
-            return Cow::Owned(alias);
-        }
-    }
-    Cow::Borrowed(key)
-}
-
-pub fn at_path<'a>(cfg: &'a Value, path: &str) -> Option<&'a Value> {
-    path.split('.')
-        .try_fold(cfg, |node, key| node.get(field_key(node, key).as_ref()))
-}
-
-/// Set one dotted path, creating the objects on the way and replacing only the
-/// leaf. FIELDS is ordered so a branch is created before the fields inside it.
-pub(crate) fn set(cfg: &mut Value, path: &str, value: Value) {
-    let keys: Vec<&str> = path.split('.').collect();
-    let (last, parents) = keys.split_last().expect("a path has at least one key");
-    let mut node = cfg;
-    for key in parents {
-        let key = field_key(node, key);
-        node = &mut node[key.as_ref()];
-        if !node.is_object() {
-            *node = json!({});
-        }
-    }
-    let key = field_key(node, last);
-    node[key.as_ref()] = value;
-}
-
 pub fn build(form: &Form) -> Result<Value, String> {
     let mut cfg = json!({});
     for field in FIELDS {
@@ -174,7 +111,7 @@ pub fn build(form: &Form) -> Result<Value, String> {
                 set(&mut cfg, &format!("{path}.{branch}"), json!({}));
             }
             // an unchecked checkbox is not posted at all -- HTML's own semantics
-            Field::Flag { path, .. } => {
+            Field::Flag { path } => {
                 if get(form, path).is_some() {
                     set(&mut cfg, path, json!(true));
                 }
@@ -195,7 +132,7 @@ pub fn build(form: &Form) -> Result<Value, String> {
     Ok(cfg)
 }
 
-#[cfg(all(test, feature = "editor"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -303,7 +240,7 @@ mod tests {
             let flags: Vec<&str> = FIELDS
                 .iter()
                 .filter_map(|f| match f {
-                    Field::Flag { path, .. } if path.starts_with(&prefix) => Some(*path),
+                    Field::Flag { path } if path.starts_with(&prefix) => Some(*path),
                     _ => None,
                 })
                 .collect();

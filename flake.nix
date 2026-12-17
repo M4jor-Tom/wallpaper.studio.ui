@@ -73,17 +73,15 @@
                 ./src
                 ./templates
                 ./assets
-                ./tests/project_playback.rs
               ];
             };
 
             cargoLock = {
               lockFile = ./Cargo.lock;
-              # bgsvg is a git dependency, and cargo records no hash for one.
-              # Refresh this after `cargo update -p bgsvg`; nix build prints
-              # the value it wanted.
+              # One hash per Git source: the project adapter and bgsvg share a revision.
               outputHashes = {
-                "bgsvg-0.1.0" = "sha256-by/5UEJMi72H8aVbalbSOs7Nnapo0Xs4OJig3Eq+Los=";
+                "wallpaper-bind-0.1.0" = "sha256-JjX2nF4nxa1aAxgIIKyCijSpTMoyMFKGlFfGXkH5kbI=";
+                "bgsvg-0.1.0" = "sha256-Ig+doQo88j8AnafgEnJ9+Lh/f6SgkShuNU1zx2Yi1tk=";
               };
             };
 

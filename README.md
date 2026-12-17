@@ -61,9 +61,10 @@ names, so none of them can render through a different module.
 `$XDG_CONFIG_HOME/wallpaper.studio.ui/active.json` (`~/.config` by default).
 If upgrading from the old `wallpaper.studio.bind` directory, copy its `active.json`
 into `wallpaper.studio.ui` before launching if there isn’t already a project there.
-The editor reopens that scene on launch. This versioned JSON file is the handoff
-to an external wallpaper player: `design` holds the scene, `size` the pixel
-dimensions, and `cables` the mappings keyed by target path. Saving does not
+The editor reopens that scene on launch. The editor and player both use
+`wallpaper-studio-project` to load and resolve the same version 1 JSON file
+(up to 1 MiB): `design` holds the scene, `size` the pixel dimensions, and
+`cables` the mappings keyed by target path. Saving does not
 start a player or change the desktop wallpaper. Live and simulated readings
 are never saved. With a project-capable `wl-svg-bg`, run
 `wl-svg-bg --project "${XDG_CONFIG_HOME:-$HOME/.config}/wallpaper.studio.ui/active.json"`.
@@ -121,52 +122,30 @@ Opening the editor with a fresh GET restores the last saved Design and cables,
 not unsaved edits or simulated readings. If nothing has been saved, the
 editor starts with defaults. The theme is stored separately in a cookie.
 
-## The renderer
+## The renderer and bindings
 
-Rendering is `bgsvg` itself, linked in: a Cargo git dependency on the
-`wallpaper.studio.svg` repository, with `Cargo.lock` naming one exact
-revision. That lockfile is the only pin there is now -- `flake.lock` holds
-nixpkgs and nothing else -- and the descriptor the drift check reads is
-compiled into that same revision, which is what makes the check meaningful.
-
-Two things follow from that:
-
-- **`cargo update -p bgsvg`** adopts a newer revision as a deliberate act and
-  records it in `Cargo.lock`. Cargo stores no hash for a git dependency, so
-  `flake.nix` has to carry one: `cargoLock.outputHashes."bgsvg-0.1.0"` must be
-  refreshed to match, and `nix build` prints the value it wanted when it is
-  not.
-- **A `[patch]` section in `Cargo.toml`** builds against a local
-  `wallpaper.studio.svg` working tree, for co-development across both
-  repositories, without touching the lock or requiring a commit there:
-
-  ```toml
-  [patch."https://github.com/M4jor-Tom/wallpaper.studio.svg.git"]
-  bgsvg = { path = "../wallpaper.studio.svg" }
-  ```
-
-  Cargo honours it; `nix build` cannot, since the sandbox has no such tree.
-  Take it back out before committing.
+`Cargo.toml` pins `bgsvg` and `wallpaper-studio-project` to the same Git
+revision of `wallpaper.studio.svg`. The editor also pins `wallpaper-bind`
+(sampling and mapping) to the revision used by that project adapter.
+To upgrade, change the matching `rev` entries together, run `cargo check`
+to refresh `Cargo.lock`, and update `cargoLock.outputHashes` in `flake.nix`.
+There is one hash per Git source: `bgsvg-0.1.0` covers both the renderer and
+adapter, and `wallpaper-bind-0.1.0` covers the binding library.
 
 ## Checks
 
 ```bash
-cargo test         # config mapping, templates, routes, and the drift check
+cargo test         # config mapping, templates, routes and saved-project parity
 cargo clippy --all-targets -- -D warnings
 nix build .#server # the same tests, sandboxed, from Cargo.lock alone
 ```
 
-The drift check is one of those tests now -- `src/schema.rs`'s `FIELDS`
-against `bgsvg::params::DESCRIPTOR` -- so a value added upstream fails the
-suite instead of quietly going missing from the form. Two more tests
-in the same file close the other directions: `every_renderer_field_has_a_control`
-checks that every renderer field and every `oneof` branch has a control, and
-`every_catalogue_row_names_a_form_item_and_back` checks that every row of
-`bgsvg::mood::MOODS` names a form item, and that every branch and toggle has a
-row. It used to be
-`bun run drift`, a separate command nobody remembered to run. `nix flake check`
-realises the same package, so it too compiles the server and runs the tests
-rather than only evaluating the flake.
+In the `wallpaper.studio.svg` repository, run
+`cargo test --manifest-path project/Cargo.toml` to check the adapter’s fields,
+enum values, branches and mood catalogue against `bgsvg`. The editor tests
+check that every field has a label and that a simulated preview matches playback
+of the saved project for the same readings. `nix flake check` builds the server
+and runs the editor tests.
 
 ## Live preview on Linux
 
@@ -179,5 +158,6 @@ thermal zone. Missing readings use Design, not zero. Simulations stay in the
 editor.
 
 For the animation regression fixture, run the three commands at the top of
-`tests/playback-inputs.py` from a checkout. They generate the six SVG inputs
-through the editor’s preview endpoint without saving a project.
+`tests/playback-inputs.py` from a checkout. The script fetches the adapter’s
+`/playback.js` and six SVG previews from a temporary editor without saving a
+project. Serve the generated directory and open `/tests/playback.html`.
