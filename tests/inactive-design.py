@@ -274,6 +274,14 @@ with tempfile.TemporaryDirectory() as tmp:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page()
+                page.goto(url)
+                page.locator('label[for="patch-view"]').click()
+                readings(page)
+                page.locator('#sim-daylight').fill('50')
+                add_output(page, 'Daylight')
+                connect(page, 'seed', 'Daylight')
+                expect(page.locator('#routes')).to_contain_text('Daylight · 50%')
+                page.goto(url)  # discard the temporary draft without saving
                 check_route_chart(page, url)
                 check_touch_chart(browser, url)
                 check_effective_targets(page, url)

@@ -157,6 +157,15 @@ energy/charge pairs if available, and external power status. GPU needs a DRM
 thermal zone. Missing readings use Design, not zero. Simulations stay in the
 editor.
 
+Daylight uses only locally configured coordinates. Put finite latitude and
+longitude values (latitude −90–90, longitude −180–180) in
+`~/.config/wallpaper/location.json`, for example
+`{"latitude": 48.86, "longitude": 2.35}`; with `XDG_CONFIG_HOME`, use
+`$XDG_CONFIG_HOME/wallpaper/location.json`. No location is requested or sent
+anywhere. Restart the editor or player after changing the file. Without valid
+coordinates, Live shows daylight as unavailable and connected mappings use the
+Design fallback; simulations remain available.
+
 For the animation regression fixture, run the three commands at the top of
 `tests/playback-inputs.py` from a checkout. The script fetches the adapter’s
 `/playback.js` and six SVG previews from a temporary editor without saving a

@@ -314,6 +314,7 @@ pub const SOURCES: &[Source] = &[
     Source::Upload,
     Source::Download,
     Source::Temperature,
+    Source::Daylight,
 ];
 
 pub fn source_display(source: Source) -> (&'static str, &'static str, &'static str) {
@@ -325,6 +326,7 @@ pub fn source_display(source: Source) -> (&'static str, &'static str, &'static s
         Source::Upload => ("upload", "Upload", " Mbit/s"),
         Source::Download => ("download", "Download", " Mbit/s"),
         Source::Temperature => ("temperature", "Temperature", " °C"),
+        Source::Daylight => ("daylight", "Daylight", "%"),
     }
 }
 

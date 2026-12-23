@@ -142,7 +142,8 @@ fn simulation(form: &Form) -> Result<Samples, String> {
             .ok()
             .filter(|n| n.is_finite())
             .ok_or_else(|| format!("{id}: expected a finite reading"))?;
-        if matches!(id, "cpu" | "ram" | "gpu" | "battery") && !(0.0..=100.0).contains(&n)
+        if matches!(id, "cpu" | "ram" | "gpu" | "battery" | "daylight")
+            && !(0.0..=100.0).contains(&n)
             || matches!(id, "upload" | "download") && n < 0.
         {
             return Err(format!("{id}: reading outside source range"));
@@ -168,6 +169,7 @@ fn simulation(form: &Form) -> Result<Samples, String> {
         upload: number("upload")?,
         download: number("download")?,
         temperature: number("temperature")?,
+        daylight: number("daylight")?,
     })
 }
 
@@ -212,6 +214,7 @@ fn patch_preview(
             Source::Upload => (samples.upload, d.interface.as_ref()),
             Source::Download => (samples.download, d.interface.as_ref()),
             Source::Temperature => (samples.temperature, d.temperature.as_ref()),
+            Source::Daylight => (samples.daylight, None),
         };
         let mut text = reading(value, unit);
         if source == Source::Battery
@@ -759,33 +762,63 @@ mod tests {
 
     #[test]
     fn saved_project_and_editor_preview_agree_for_a_fixed_snapshot() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("active.json");
-        let body = format!("{PATCH_DESIGN}&{PATCH}&res-custom=640x360");
-        let saved = super::route(
-            &Method::Post,
-            "/save",
-            &body,
-            None,
-            &mut Sampler::default(),
-            Some(&path),
-        );
-        assert!(saved.body.contains("Project saved."));
-        let mut frames = wallpaper_studio_project::Frames::new(
-            wallpaper_studio_project::load_project(&path).unwrap(),
-        );
-        let sample = Samples {
-            cpu: Some(50.),
-            ..Samples::default()
-        };
-        let svg = frames.step(&sample).unwrap().unwrap();
-        let preview = post("/preview", &body);
-        assert!(preview.body.contains("13 RPM"));
-        let (preview_svg, _) = preview.body.split_once("<!--preview-status-->").unwrap();
-        assert_eq!(preview_svg.trim(), svg.trim());
+        for (source, sample) in [
+            (
+                "cpu",
+                Samples {
+                    cpu: Some(50.),
+                    ..Samples::default()
+                },
+            ),
+            (
+                "daylight",
+                Samples {
+                    daylight: Some(50.),
+                    ..Samples::default()
+                },
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("active.json");
+            let patch = PATCH.replace("cpu", source);
+            let body = format!("{PATCH_DESIGN}&{patch}&res-custom=640x360");
+            let saved = super::route(
+                &Method::Post,
+                "/save",
+                &body,
+                None,
+                &mut Sampler::default(),
+                Some(&path),
+            );
+            assert!(saved.body.contains("Project saved."));
+            let project_json = std::fs::read_to_string(&path).unwrap();
+            assert!(!project_json.contains("sim-"));
+            assert!(!project_json.contains("latitude"));
+            assert!(!project_json.contains("longitude"));
+            let mut frames = wallpaper_studio_project::Frames::new(
+                wallpaper_studio_project::load_project(&path).unwrap(),
+            );
+            let svg = frames.step(&sample).unwrap().unwrap();
+            let preview = post("/preview", &body);
+            assert!(preview.body.contains("13 RPM"));
+            let (preview_svg, _) = preview.body.split_once("<!--preview-status-->").unwrap();
+            assert_eq!(preview_svg.trim(), svg.trim());
+        }
         assert_eq!(
             get("/playback.js").body,
             wallpaper_studio_project::PLAYBACK_JS
+        );
+    }
+
+    #[test]
+    fn daylight_preview() {
+        let patch = PATCH.replace("cpu", "daylight");
+        let body = format!("{PATCH_DESIGN}&{patch}");
+        assert!(post("/preview", &body).body.contains("Daylight · 50%"));
+        assert!(simulation(&cfg::parse("sim-daylight=101")).is_err());
+        assert_eq!(
+            simulation(&cfg::parse("sim-daylight=")).unwrap().daylight,
+            None
         );
     }
 
