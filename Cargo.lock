@@ -79,7 +79,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 [[package]]
 name = "bgsvg"
 version = "0.1.0"
-source = "git+https://github.com/M4jor-Tom/wallpaper.studio.svg.git?rev=40eb2f57e087ebf5171c46b37af17958074b05b9#40eb2f57e087ebf5171c46b37af17958074b05b9"
+source = "git+https://github.com/M4jor-Tom/wallpaper.studio.svg.git?rev=4b408d228824d113af3fa3a17a322cbadd7c2b6c#4b408d228824d113af3fa3a17a322cbadd7c2b6c"
 dependencies = [
  "askama",
  "pbjson",
@@ -448,6 +448,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -585,38 +594,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "wallpaper-bind"
-version = "0.1.0"
-source = "git+https://github.com/M4jor-Tom/wallpaper.bind.git?rev=e67cd63410a37a921529af61a7b13feeccff6537#e67cd63410a37a921529af61a7b13feeccff6537"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "wallpaper-studio-project"
-version = "0.1.0"
-source = "git+https://github.com/M4jor-Tom/wallpaper.studio.svg.git?rev=40eb2f57e087ebf5171c46b37af17958074b05b9#40eb2f57e087ebf5171c46b37af17958074b05b9"
-dependencies = [
- "bgsvg",
- "serde",
- "serde_json",
- "wallpaper-bind",
-]
-
-[[package]]
 name = "wallpaper-studio-ui"
 version = "0.2.0"
 dependencies = [
  "askama",
  "bgsvg",
  "form_urlencoded",
+ "prost",
+ "prost-types",
+ "roxmltree",
  "serde",
  "serde_json",
  "tempfile",
  "tiny_http",
- "wallpaper-bind",
- "wallpaper-studio-project",
 ]
 
 [[package]]

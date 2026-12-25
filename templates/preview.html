@@ -1,5 +1,5 @@
 {# Only update readings and connected cells. The row, its +, and any open
-   picker or mapping draft stay in place while the live preview polls. #}
+   picker or mapping draft stay in place during preview updates. #}
 {{ svg|safe }}<!--preview-status-->
 <p id="error" role="alert" hx-swap-oob="true"{% if error.is_empty() %} hidden{% endif %}>{{ error }}</p>
 {% if patch %}

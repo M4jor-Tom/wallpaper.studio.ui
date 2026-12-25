@@ -78,10 +78,8 @@
 
             cargoLock = {
               lockFile = ./Cargo.lock;
-              # One hash per Git source: the project adapter and bgsvg share a revision.
               outputHashes = {
-                "wallpaper-bind-0.1.0" = "sha256-x6cc0C4QK6RkMX5vhsMTcRWD9AktJlw6+KG7WtOU9m8=";
-                "bgsvg-0.1.0" = "sha256-4UIstbCt/PGUTKBt1I+5cTIuADZXPzWY2NlWmjQCXM0=";
+                "bgsvg-0.1.0" = "sha256-ZpDMOzOq6c6SugzUfDMTqWJIeUey4g1gNZ4ZcD6bzw0=";
               };
             };
 

@@ -22,7 +22,7 @@
     <section id="replacement" hidden><p id="replace-message"></p><button type="button" id="replace">Replace</button></section>
   </dialog>
   <details><summary>Readings</summary>
-    <label>Mode<select name="mode" id="mode"><option value="live">Live</option><option value="simulate"{% if patch.simulated %} selected{% endif %}>Simulated</option></select></label>
+    <p>Simulated preview only. Leave a reading blank to see the Design fallback. Live readings come from the player.</p>
     <dl class="meters">{% for (id,label,_,_) in patch.sources %}<dt>{{ label }}</dt><dd id="reading-{{ id }}">—</dd>{% endfor %}</dl>
     <fieldset id="simulation"><legend>Simulate readings</legend>
       <label>Power state<select id="sim-state" name="sim-state">{% for state in ["ON_BATTERY","PLUGGED","NO_BATTERY"] %}<option{% if patch.state == *state %} selected{% endif %}>{{ state }}</option>{% endfor %}</select></label>

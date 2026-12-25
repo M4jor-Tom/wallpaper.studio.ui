@@ -1,7 +1,50 @@
-// The only saved patch state is the hidden cables field. Mapping math and
-// whole-scene validation stay on the preview route; inputs here edit a draft.
+// Only validated, editable designs are saved; never a token or a reading.
 document.addEventListener('DOMContentLoaded', () => {
   const $ = id => document.getElementById(id);
+  const status = $('draft-status'), key = 'wallpaper.studio.draft.v1';
+  const token = $('cfg').elements.token.value;
+  function notice(text) {
+    status.textContent = text;
+    status.hidden = false;
+    status.scrollIntoView({block: 'nearest'});
+  }
+  function openDraft(text) {
+    const form = document.createElement('form');
+    form.method = 'post'; form.action = '/open';
+    for (const [name, value] of [['token', token], ['draft', text]]) {
+      const input = document.createElement('input');
+      Object.assign(input, {type: 'hidden', name, value});
+      form.append(input);
+    }
+    document.body.append(form);
+    form.submit();
+  }
+  try {
+    if (status.dataset.draft) {
+      localStorage.setItem(key, status.dataset.draft);
+      notice('Draft saved in this browser.');
+    } else if (document.body.hasAttribute('data-reopen')) {
+      const draft = localStorage.getItem(key);
+      if (draft) openDraft(draft);
+    }
+  } catch {
+    notice('Browser storage unavailable. Export an SVG to keep the artwork.');
+  }
+  $('import-draft').onchange = async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    if (file.size > 1048576) return notice('Project exceeds 1 MiB.');
+    try {
+      const text = await file.text();
+      const body = new URLSearchParams({token, draft: text, validate: '1'});
+      const response = await fetch('/open', {method: 'POST', body});
+      if (!response.ok) return notice('Could not open project.');
+      const error = await response.text();
+      if (error) return notice(`Could not open project: ${error}`);
+      // Native form submission expands LF to CRLF. Keep validated JSON within its byte limit.
+      openDraft(text.replace(/[\r\n]/g, ' '));
+    } catch { notice('Cannot read project.'); }
+  };
   const mapping = $('mapping'), dialog = $('patch-dialog');
   const sources = [...$('source').children], allSockets = [...$('socket').children];
   const row = id => $(`output-${id}`).closest('.route-group');
@@ -18,15 +61,27 @@ document.addEventListener('DOMContentLoaded', () => {
     if (svg) updateWallpaper(svg);
     detail.serverResponse = detail.serverResponse.slice(boundary + marker.length);
   });
-  // Read the generated gate on the row, not visibility of its workspace:
-  // Patch Bay still submits Design. Read-only numbers skip native validation
-  // but, unlike disabled inputs, keep their draft on full-page POSTs.
+  // Use scene gates, not workspace or mood visibility. Read-only numbers
+  // skip native validation but keep inactive edits on full-page POSTs.
   const controls = $('controls');
+  function activeSocket({dataset: {inactiveWhen}}) {
+    return !inactiveWhen || !controls.matches(inactiveWhen);
+  }
   function syncDesignValidity() {
-    for (const input of controls.querySelectorAll('input[type=number]')) {
-      input.readOnly = getComputedStyle(input.closest('[data-field]')).display === 'none';
+    for (const opt of allSockets) {
+      if (opt.dataset.kind !== 'range') continue;
+      $('cfg').elements.namedItem(opt.value).readOnly = !activeSocket(opt);
     }
   }
+  controls.addEventListener('invalid', event => {
+    // Reveal the first error before the browser focuses it and shows its message.
+    if (event.target !== controls.querySelector('input:invalid')) return event.preventDefault();
+    if ($('patch-view').checked) $('design-view').click();
+    for (const mood of $('moods').querySelectorAll('input')) {
+      if (event.target.getClientRects().length) break;
+      mood.checked = true;
+    }
+  }, true);
   controls.addEventListener('change', syncDesignValidity);
   syncDesignValidity();
   const consumers = new Map(allSockets.map(opt => [opt.value, JSON.parse(opt.dataset.consumers)]));
@@ -47,8 +102,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   function eligibleSockets() {
-    const active = new Map(allSockets.filter(({dataset: {inactiveWhen}}) =>
-      !inactiveWhen || !controls.matches(inactiveWhen)).map(opt => [opt.value, opt]));
+    const active = new Map(allSockets.filter(activeSocket).map(opt => [opt.value, opt]));
     return [...active.values()].filter(opt => {
       const inputs = consumers.get(opt.value);
       return !inputs.length || inputs.some(input => possible(input, active));
@@ -102,6 +156,8 @@ document.addEventListener('DOMContentLoaded', () => {
       kind, stops: kind === 'threshold' ? [{at: 0, value: values[0]}, {at: 0.5, value: values[1]}] :
         [{at: 0, value: spec.default}, {at: 1, value: spec.default.length === 9 ? '#ffffffff' : '#ffffff'}]
     };
+    // A seed selects a whole drawing, not a continuous CSS property.
+    if (socket.value === 'seed') map.out = [0, 3];
     const cable = {source: source.value, map};
     if (source.value === 'temperature') cable.bounds = [40, 85];
     if (['upload', 'download'].includes(source.value)) cable.bounds = [0, 100];
@@ -236,25 +292,11 @@ document.addEventListener('DOMContentLoaded', () => {
   syncOutputPicker();
 
   function simControls() {
-    simulation.disabled = simulation.hidden = $('mode').value !== 'simulate';
     $('sim-battery').disabled = $('sim-state').value === 'NO_BATTERY';
   }
-  $('mode').onchange = () => {
-    if ($('mode').value === 'live') {
-      for (const el of simulation.querySelectorAll('input')) el.value = '';
-      $('sim-state').value = 'ON_BATTERY';
-    }
-    simControls(); refresh();
-  };
   simulation.oninput = () => { simControls(); refresh(); };
   function refresh() { htmx.trigger(stage, 'patch-preview'); }
   $('views').onchange = refresh;
   simControls();
   if ($('patch-view').checked) refresh();
-  // #stage is also the htmx request owner for user edits. Don't queue polls
-  // behind slow renders. Simulated readings refresh only in response to edits.
-  setInterval(() => {
-    if ($('patch-view').checked && $('mode').value === 'live' &&
-        !document.hidden && !stage.classList.contains('htmx-request')) refresh();
-  }, 1000);
 });

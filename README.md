@@ -57,20 +57,12 @@ Everything else -- `cargo run`, `cargo test`, `cargo clippy` -- runs inside
 that shell. Every path links the same `bgsvg` revision, the one `Cargo.lock`
 names, so none of them can render through a different module.
 
-**Save project** writes the design, resolution and connection routes to
-`$XDG_CONFIG_HOME/wallpaper.studio.ui/active.json` (`~/.config` by default).
-If upgrading from the old `wallpaper.studio.bind` directory, copy its `active.json`
-into `wallpaper.studio.ui` before launching if there isn’t already a project there.
-The editor reopens that scene on launch. The editor and player both use
-`wallpaper-studio-project` to load and resolve the same version 1 JSON file
-(up to 1 MiB): `design` holds the scene, `size` the pixel dimensions, and
-`cables` the mappings keyed by target path. Saving does not
-start a player or change the desktop wallpaper. Live and simulated readings
-are never saved. With a project-capable `wl-svg-bg`, run
-`wl-svg-bg --project "${XDG_CONFIG_HOME:-$HOME/.config}/wallpaper.studio.ui/active.json"`.
-The player follows live readings after you close the editor. Restart it after
-saving a different Design or cable mapping. Custom sizes allow 1–32768 pixels per side and an
-aspect ratio up to 64:1 in either orientation.
+**Save draft in this browser** replaces one local draft for this browser profile
+and port. It holds the design, size and mappings, not readings or a session token.
+Clearing site data removes it. To recover an old version 1 `active.json`, use
+**Import legacy project** (up to 1 MiB), then save the draft if you want to keep it.
+Studio never looks for or writes that file. Import replaces the form, not the saved draft.
+Custom sizes allow 1–32768 pixels per side and aspect ratios up to 64:1.
 
 ## The two layers
 
@@ -109,7 +101,8 @@ In Patch Bay, use the bottom-left **+** to add an output such as CPU. Use that
 row’s right-hand **+** to connect an input with its default mapping. Hover or
 focus the row to add another branch (the **+** stays visible on touchscreens).
 Select a connected input to edit or disconnect it. Moving an input to another
-output requires **Replace**. Live and simulated signals are under **Readings**.
+output requires **Replace**. **Readings** simulates inputs; blank means unavailable.
+Only the player reads live signals. Studio does not inspect sensors or location.
 
 Patch Bay offers targets on active Design elements only when changing the target
 can affect the scene. For example, rider BPM needs a moving head or a beat-driven
@@ -122,52 +115,55 @@ Opening the editor with a fresh GET restores the last saved Design and cables,
 not unsaved edits or simulated readings. If nothing has been saved, the
 editor starts with defaults. The theme is stored separately in a cookie.
 
+## Publishing a wallpaper
+
+- **Export Design SVG** writes the ordinary, possibly animated `.svg` without mappings.
+- **Export Reactive SVG** writes a single `.reactive.svg`. In a modern browser it
+  shows the Design. In `wl-svg-bg --reactive /path/to/file.reactive.svg` the player
+  supplies live CSS properties. Neither export includes preview readings or requires
+  the editor to stay open. Choose the file again after exporting a new version.
+
+Both actions write to `$XDG_DOWNLOAD_DIR` or `$HOME/Downloads`, never over an
+existing file. The editor reports the path, or explains why nothing was saved.
+
+The interchange format is SVG with one `<metadata>` block containing
+`<bindings xmlns="urn:wl-svg-bg:bindings:1">`. Each mapping names a custom property
+and source. `range` uses `min`/`max`, `color` and numeric `threshold` use `stop`
+positions in percent. Network and temperature inputs need `low`/`high`. Battery
+`override` values are keyed by power state. All properties have Design fallbacks.
+There is no script, JSON sidecar or shared runtime. Drafts are not embedded:
+keep your browser draft if you plan to edit the wallpaper again.
+
+Rider speed, beat, ink and Matrix use CSS. For a live Matrix angle, a larger
+rain field rotates while its characters stay upright; at rest the original field
+is used. The live field's diagonal may be at most eight times the short side.
+Switches and seeds select pre-rendered drawings. The export supports up to 16
+combinations including Design, seeds below 16777216, 16 MiB and 250,000 XML nodes.
+Studio rejects inactive routes, invalid combinations and thresholds that would
+shift when converted to percentages. Adjust the stop, narrow the seed range or
+disconnect a switch if needed. Use a current browser with
+CSS `round()`, `abs()` and `@scope` support.
+
 ## The renderer and bindings
 
-`Cargo.toml` pins `bgsvg` and `wallpaper-studio-project` to the same Git
-revision of `wallpaper.studio.svg`. The editor also pins `wallpaper-bind`
-(sampling and mapping) to the revision used by that project adapter.
-To upgrade, change the matching `rev` entries together, run `cargo check`
-to refresh `Cargo.lock`, and update `cargoLock.outputHashes` in `flake.nix`.
-There is one hash per Git source: `bgsvg-0.1.0` covers both the renderer and
-adapter, and `wallpaper-bind-0.1.0` covers the binding library.
+The only wallpaper dependency is `bgsvg` from `wallpaper.studio.svg`.
+To upgrade, change its `rev` in `Cargo.toml`, run `cargo check` to refresh
+`Cargo.lock`, then update `cargoLock.outputHashes` in `flake.nix`.
 
 ## Checks
 
 ```bash
-cargo test         # config mapping, templates, routes and saved-project parity
+cargo test         # schema drift, mappings, drafts, routes and exports
 cargo clippy --all-targets -- -D warnings
 nix build .#server # the same tests, sandboxed, from Cargo.lock alone
 ```
 
-In the `wallpaper.studio.svg` repository, run
-`cargo test --manifest-path project/Cargo.toml` to check the adapter’s fields,
-enum values, branches and mood catalogue against `bgsvg`. The editor tests
-check that every field has a label and that a simulated preview matches playback
-of the saved project for the same readings. `nix flake check` builds the server
-and runs the editor tests.
-
-## Live preview on Linux
-
-Linux samples CPU busy time and available RAM from procfs. Upload/download
-use the lowest-metric usable IPv4 default route (then IPv6; ties by interface
-name) in Mbit/s. Battery uses the first present system battery in name order,
-energy/charge pairs if available, and external power status. GPU needs a DRM
-`gpu_busy_percent`; temperature prefers a CPU package sensor via hwmon or a
-thermal zone. Missing readings use Design, not zero. Simulations stay in the
-editor.
-
-Daylight uses only locally configured coordinates. Put finite latitude and
-longitude values (latitude −90–90, longitude −180–180) in
-`~/.config/wallpaper/location.json`, for example
-`{"latitude": 48.86, "longitude": 2.35}`; with `XDG_CONFIG_HOME`, use
-`$XDG_CONFIG_HOME/wallpaper/location.json`. No location is requested or sent
-anywhere. The file must be a regular, non-symlink file no larger than 4096
-bytes; invalid files are ignored. Restart the editor or player after changing
-the file. Without valid coordinates, Live shows daylight as unavailable and
-connected mappings use the Design fallback; simulations remain available.
+`nix flake check` builds the server and runs its tests, including the field,
+enum and mood checks against the generator's protobuf descriptor.
+After `cargo build`, run `python3 tests/inactive-design.py` with Playwright
+and headless Chromium to exercise the editor and exports.
 
 For the animation regression fixture, run the three commands at the top of
-`tests/playback-inputs.py` from a checkout. The script fetches the adapter’s
+`tests/playback-inputs.py` from a checkout. The script fetches the editor’s
 `/playback.js` and six SVG previews from a temporary editor without saving a
 project. Serve the generated directory and open `/tests/playback.html`.

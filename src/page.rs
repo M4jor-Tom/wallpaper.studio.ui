@@ -2,11 +2,11 @@
 //! prints, so the template branches on a variant and never computes.
 
 use crate::cfg::{Form, follow_key, get, picker_alpha};
+use crate::mapping::Source;
 use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use askama::Template;
 use bgsvg::mood::{MOODS, Mood};
 use std::fmt::Write;
-use wallpaper_bind::Source;
 
 fn label(path: &str) -> &'static str {
     match path {
@@ -345,7 +345,6 @@ pub struct Socket {
 
 pub struct Patch {
     open: bool,
-    simulated: bool,
     state: String,
     cables: String,
     sockets: Vec<Socket>,
@@ -391,7 +390,6 @@ pub fn patch(f: &Form) -> Patch {
         .collect();
     Patch {
         open: get(f, "view") == Some("patch"),
-        simulated: get(f, "mode") == Some("simulate"),
         state: get(f, "sim-state").unwrap_or("ON_BATTERY").into(),
         cables: get(f, "cables").unwrap_or("{}").into(),
         sockets,
@@ -414,7 +412,8 @@ pub fn patch(f: &Form) -> Patch {
 #[template(path = "page.html")]
 pub struct Page {
     pub token: &'static str,
-    pub project_status: String,
+    pub draft: String,
+    pub reopen: bool,
     pub patch: Patch,
     /// "dark", "light", or "" when no cookie has been set yet
     pub theme: &'static str,
@@ -612,7 +611,8 @@ mod tests {
     fn render_page(theme: &'static str, svg: &str) -> String {
         Page {
             token: "test",
-            project_status: String::new(),
+            draft: String::new(),
+            reopen: false,
             patch: patch(&Form::new()),
             theme,
             controls: controls(None),

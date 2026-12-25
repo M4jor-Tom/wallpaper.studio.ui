@@ -1,20 +1,24 @@
-//! The loopback editor. A sampler lives across requests; the Design and patch
-//! draft are rebuilt from one posted form, never from server-side project state.
+//! The loopback editor. Design and simulated patch are rebuilt from one form.
 
+mod bindings;
 mod cfg;
+mod effects;
+mod mapping;
 mod page;
+mod path;
 mod project;
+mod reactive;
+mod schema;
 
 use askama::Template;
 use bindings::Fallback;
 use cfg::Form;
+use mapping::{BatteryState, Samples, Source};
 use page::{Page, Preview, RouteGroup, RouteTarget, controls, source_display};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tiny_http::{Header, Method, Request, Response, Server};
-use wallpaper_bind::{BatteryState, Descriptions, Sampler, Samples, Source};
-use wallpaper_studio_project::{bindings, effects, schema};
 
 const STYLES: &str = include_str!("../assets/styles.css");
 const HTMX: &str = include_str!("../assets/htmx.min.js");
@@ -100,8 +104,6 @@ fn page(form: Option<&Form>, theme: &'static str, export_error: String) -> Reply
     )
 }
 
-/// `page`'s view model, for the one reply that adds to it: a download says
-/// where it was saved.
 fn view(form: Option<&Form>, theme: &'static str, export_error: String) -> Page {
     let owned = Form::new();
     let f = form.unwrap_or(&owned);
@@ -113,7 +115,9 @@ fn view(form: Option<&Form>, theme: &'static str, export_error: String) -> Page 
     };
     Page {
         token: &TOKEN,
-        project_status: String::new(),
+        draft: String::new(),
+        // Never reopen the same invalid draft in a loop or overwrite a posted edit.
+        reopen: form.is_none() && export_error.is_empty(),
         patch: page::patch(f),
         theme,
         controls: controls(form),
@@ -185,38 +189,13 @@ fn reading(n: Option<f64>, unit: &str) -> String {
     .unwrap_or_else(|| "unavailable".into())
 }
 
-fn patch_preview(
-    form: &Form,
-    sampler: &mut Sampler,
-    fragment: &mut Preview,
-) -> Result<String, String> {
+fn patch_preview(form: &Form, fragment: &mut Preview) -> Result<String, String> {
     let project = project::from_form(form)?;
     let [w, h] = project.size;
-    let simulated = cfg::get(form, "mode") == Some("simulate");
-    let samples = if simulated {
-        simulation(form)?
-    } else {
-        sampler.sample()
-    };
-    let empty = Descriptions::default();
-    let d = if simulated {
-        &empty
-    } else {
-        &sampler.descriptions
-    };
+    let samples = simulation(form)?;
     for &source in page::SOURCES {
         let (id, label, unit) = source_display(source);
-        let (value, device) = match source {
-            Source::Cpu => (samples.cpu, None),
-            Source::Ram => (samples.ram, None),
-            Source::Gpu => (samples.gpu, d.gpu.as_ref()),
-            Source::Battery => (samples.battery_charge, d.battery.as_ref()),
-            Source::Upload => (samples.upload, d.interface.as_ref()),
-            Source::Download => (samples.download, d.interface.as_ref()),
-            Source::Temperature => (samples.temperature, d.temperature.as_ref()),
-            Source::Daylight => (samples.daylight, None),
-        };
-        let mut text = reading(value, unit);
+        let mut text = reading(samples.reading(source), unit);
         if source == Source::Battery
             && let Some(state) = samples.battery_state
         {
@@ -225,9 +204,6 @@ fn patch_preview(
                 BatteryState::Plugged => " · PLUGGED",
                 BatteryState::OnBattery => " · ON_BATTERY",
             });
-        }
-        if let Some(device) = device {
-            text.push_str(&format!(" · {device}"));
         }
         fragment.connections.insert(
             id,
@@ -278,7 +254,7 @@ fn patch_preview(
     bgsvg::render_to_string(&r.scene.to_string(), w, h).map_err(|e| e.to_string())
 }
 
-fn preview(form: &Form, sampler: &mut Sampler) -> Reply {
+fn preview(form: &Form) -> Reply {
     let patch = cfg::get(form, "view") == Some("patch");
     let mut fragment = Preview {
         svg: String::new(),
@@ -287,7 +263,7 @@ fn preview(form: &Form, sampler: &mut Sampler) -> Reply {
         patch,
     };
     match if patch {
-        patch_preview(form, sampler, &mut fragment)
+        patch_preview(form, &mut fragment)
     } else {
         render(form)
     } {
@@ -315,20 +291,19 @@ fn downloads_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf>
 /// different wallpapers can share one, and an earlier save is never lost.
 fn save(dir: &Path, name: &str, svg: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let stem = name.strip_suffix(".svg").unwrap_or(name);
+    let (stem, suffix) = name.split_once('.').expect("generated SVG filename");
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(svg.as_bytes())?;
     let (mut path, mut n) = (dir.join(name), 1);
     loop {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut f) => return f.write_all(svg.as_bytes()).map(|()| path),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+        match file.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                file = e.file;
                 n += 1;
-                path = dir.join(format!("{stem}-{n}.svg"));
+                path = dir.join(format!("{stem}-{n}.{suffix}"));
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.error),
         }
     }
 }
@@ -345,26 +320,25 @@ fn save(dir: &Path, name: &str, svg: &str) -> std::io::Result<PathBuf> {
 /// output name the same way, from the same Scene (`{prefix}-{slug}-{w}x{h}`),
 /// so a download lands beside CLI output with a matching name and cannot drift
 /// from it.
-fn download(form: &Form, theme: &'static str, dir: Option<PathBuf>) -> Reply {
-    let json = match cfg::build(form) {
-        Ok(design) => design.to_string(),
-        Err(e) => return page(Some(form), theme, e),
-    };
-    let name = match (resolve(form), bgsvg::load(&json)) {
-        (Ok((w, h)), Ok((_, scene))) => {
-            format!("{}-{}-{w}x{h}.svg", scene.prefix(), scene.slug())
-        }
-        // whatever failed, the page carries the reason -- this used to throw
-        // into the console and look like a dead button
-        (Err(e), _) => return page(Some(form), theme, e),
-        (_, Err(e)) => return page(Some(form), theme, e.to_string()),
-    };
-    let saved = render(form).and_then(|svg| {
+fn export(form: &Form, theme: &'static str, dir: Option<PathBuf>, reactive: bool) -> Reply {
+    let publish = || -> Result<PathBuf, String> {
+        let (w, h) = resolve(form)?;
+        let design = cfg::build(form)?;
+        let (_, scene) = bgsvg::load(&design.to_string()).map_err(|e| e.to_string())?;
+        let (suffix, svg) = if reactive {
+            (
+                "reactive.svg",
+                reactive::render(&project::from_form(form)?)?,
+            )
+        } else {
+            ("svg", bgsvg::svg::build_svg(w, h, &scene))
+        };
+        let name = format!("{}-{}-{w}x{h}.{suffix}", scene.prefix(), scene.slug());
         let dir = dir.ok_or("nowhere to save: neither XDG_DOWNLOAD_DIR nor HOME is set")?;
         save(&dir, &name, &svg)
             .map_err(|e| format!("could not save {name} in {}: {e}", dir.display()))
-    });
-    match saved {
+    };
+    match publish() {
         Ok(path) => {
             let mut v = view(Some(form), theme, String::new());
             v.saved = path.display().to_string();
@@ -374,54 +348,38 @@ fn download(form: &Form, theme: &'static str, dir: Option<PathBuf>) -> Reply {
     }
 }
 
-fn project_page(form: Option<&Form>, theme: &'static str, message: String) -> Reply {
-    let mut v = view(form, theme, String::new());
-    v.project_status = message;
-    Reply::html(v.render().expect("the page template renders"))
-}
-
-fn route(
-    method: &Method,
-    url: &str,
-    body: &str,
-    cookie: Option<&str>,
-    sampler: &mut Sampler,
-    active: Option<&Path>,
-) -> Reply {
+fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Reply {
     // The window is opened on `/?<the build's store name>`, so that a WebKit
     // cache entry from an older build cannot answer for this one. That key
     // belongs to the cache and to nothing else: routing is on the path, or
     // every window nix run opens would be a 404.
     let path = url.split_once('?').map_or(url, |(p, _)| p);
     match (method, path) {
-        (Method::Get, "/") => {
+        (Method::Get, "/") => page(None, theme_of(cookie), String::new()),
+        (Method::Post, "/open") => {
             let theme = theme_of(cookie);
-            let Some(path) = active else {
-                return page(None, theme, String::new());
-            };
-            let loaded = match project::load(path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return page(None, theme, String::new());
-                }
-                result => result.map_err(|e| e.to_string()).and_then(|p| {
-                    bindings::resolve(&p, &Samples::default())?;
-                    project::editor_form(&p).map_err(|e| e.to_string())
-                }),
-            };
-            match loaded {
+            let form = cfg::parse(body);
+            let opened = project::open(cfg::get(&form, "draft").unwrap_or(""));
+            if cfg::get(&form, "validate") == Some("1") {
+                return Reply::new(
+                    200,
+                    "text/plain; charset=utf-8",
+                    opened.err().unwrap_or_default(),
+                );
+            }
+            match opened {
                 Ok(form) => page(Some(&form), theme, String::new()),
-                Err(e) => project_page(None, theme, format!("Could not reopen saved project: {e}")),
+                Err(e) => page(None, theme, format!("Could not open draft: {e}")),
             }
         }
-        (Method::Post, "/save") => {
+        (Method::Post, "/draft") => {
             let form = cfg::parse(body);
-            let result = project::from_form(&form)
-                .and_then(|p| project::save_project(active.ok_or("no config directory")?, &p));
-            let message = match result {
-                Ok(()) => "Project saved.".into(),
-                Err(e) => format!("Not saved: {e}"),
-            };
-            project_page(Some(&form), theme_of(cookie), message)
+            let mut v = view(Some(&form), theme_of(cookie), String::new());
+            match project::draft(&form) {
+                Ok(json) => v.draft = json,
+                Err(e) => v.export_error = format!("Not saved: {e}"),
+            }
+            Reply::html(v.render().expect("the page template renders"))
         }
         (Method::Get, "/styles.css") => {
             Reply::new(200, "text/css; charset=utf-8", STYLES.to_string())
@@ -429,7 +387,7 @@ fn route(
         (Method::Get, "/playback.js") => Reply::new(
             200,
             "text/javascript; charset=utf-8",
-            wallpaper_studio_project::PLAYBACK_JS.into(),
+            include_str!("../assets/playback.js").into(),
         ),
         (Method::Get, "/patch.js") => Reply::new(
             200,
@@ -444,7 +402,7 @@ fn route(
         // config -- which is all the live preview was doing anyway -- instead
         // of changing a palette nobody asked about.
         (Method::Post, "/") => page(Some(&cfg::parse(body)), theme_of(cookie), String::new()),
-        (Method::Post, "/preview") => preview(&cfg::parse(body), sampler),
+        (Method::Post, "/preview") => preview(&cfg::parse(body)),
         (Method::Post, "/theme") => {
             let form = cfg::parse(body);
             // the button names the theme it produces, so this is normally a
@@ -463,10 +421,15 @@ fn route(
                 &format!("theme={next}; Path=/; Max-Age=31536000; SameSite=Lax"),
             )
         }
-        (Method::Post, "/download.svg") => {
+        (Method::Post, "/download.svg" | "/download.reactive.svg") => {
             let var = |k| std::env::var_os(k).map(PathBuf::from);
             let dir = downloads_dir(var("XDG_DOWNLOAD_DIR"), var("HOME"));
-            download(&cfg::parse(body), theme_of(cookie), dir)
+            export(
+                &cfg::parse(body),
+                theme_of(cookie),
+                dir,
+                path == "/download.reactive.svg",
+            )
         }
         _ => Reply::new(404, "text/plain; charset=utf-8", "not found".to_string()),
     }
@@ -484,20 +447,13 @@ fn main() -> std::io::Result<()> {
     eprintln!("wallpaper-studio-ui: http://{host}/");
     // ponytail: one request at a time. A second window would wait its turn;
     // the upgrade is tiny_http's own thread pool.
-    let active = project::active_path();
-    let mut sampler = Sampler::default();
     for request in server.incoming_requests() {
-        serve(request, &mut sampler, &host, active.as_deref());
+        serve(request, &host);
     }
     Ok(())
 }
 
-fn handle(
-    request: &mut Request,
-    sampler: &mut Sampler,
-    host: &str,
-    active: Option<&Path>,
-) -> Reply {
+fn handle(request: &mut Request, host: &str) -> Reply {
     let header = |name: &'static str| {
         let mut values = request.headers().iter().filter(|h| h.field.equiv(name));
         let value = values.next()?.value.as_str();
@@ -520,12 +476,15 @@ fn handle(
         {
             return forbidden();
         }
+        // Drafts and cables can triple when form-encoded. Allow room for
+        // the other controls too; project::open and draft bound decoded JSON.
+        let limit = 3 * project::MAX_BYTES + 64 * 1024;
         if request
             .as_reader()
-            .take(project::MAX_BYTES + 1)
+            .take(limit as u64 + 1)
             .read_to_string(&mut body)
             .is_err()
-            || body.len() as u64 > project::MAX_BYTES
+            || body.len() > limit
         {
             return Reply::new(400, "text/plain", "invalid or oversized form".into());
         }
@@ -534,18 +493,11 @@ fn handle(
             return forbidden();
         }
     }
-    route(
-        request.method(),
-        request.url(),
-        &body,
-        cookie.as_deref(),
-        sampler,
-        active,
-    )
+    route(request.method(), request.url(), &body, cookie.as_deref())
 }
 
-fn serve(mut request: Request, sampler: &mut Sampler, host: &str, active: Option<&Path>) {
-    let reply = handle(&mut request, sampler, host, active).with(
+fn serve(mut request: Request, host: &str) {
+    let reply = handle(&mut request, host).with(
         "Content-Security-Policy",
         "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
     );
@@ -564,12 +516,23 @@ fn serve(mut request: Request, sampler: &mut Sampler, host: &str, active: Option
 mod tests {
     use super::*;
 
-    fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Reply {
-        super::route(method, url, body, cookie, &mut Sampler::default(), None)
+    fn download(form: &Form, theme: &'static str, dir: Option<PathBuf>) -> Reply {
+        export(form, theme, dir, false)
     }
 
     fn get(url: &str) -> Reply {
         route(&Method::Get, url, "", None)
+    }
+
+    #[test]
+    fn studio_publishes_only_svg() {
+        let page = get("/").body;
+        assert!(page.contains("Export Reactive SVG"));
+        assert!(!page.contains("Save project"));
+        assert_eq!(post("/save", "").status, 404);
+        assert!(!page.contains("value=\"live\""));
+        let draft = post("/draft", &format!("{PATCH_DESIGN}&{PATCH}"));
+        assert!(draft.body.contains("id=\"draft-status\""));
     }
 
     #[test]
@@ -591,17 +554,16 @@ mod tests {
             ] {
                 let mut r = tiny_http::TestRequest::new()
                     .with_method(Method::Post)
-                    .with_path("/save")
+                    .with_path("/draft")
                     .with_body(body)
                     .with_header(Header::from_bytes("Host", h).unwrap());
                 if !o.is_empty() {
                     r = r.with_header(Header::from_bytes("Origin", o).unwrap());
                 }
-                // A valid request reaches the save handler, without writing to the host.
-                let reply = handle(&mut r.into(), &mut Sampler::default(), listener, None);
+                let reply = handle(&mut r.into(), listener);
                 assert_eq!(reply.status, status);
                 if status == 200 {
-                    assert!(reply.body.contains("Not saved: no config directory"));
+                    assert!(reply.body.contains("data-draft=\"{"));
                 }
             }
         }
@@ -617,16 +579,8 @@ mod tests {
             // Fail before trying any render if the shared guard is missing.
             assert!(resolve(&cfg::parse(&body)).is_err(), "{size}");
             let dir = tempfile::tempdir().unwrap();
-            let active = dir.path().join("active.json");
-            for path in ["/preview", "/save"] {
-                let r = super::route(
-                    &Method::Post,
-                    path,
-                    &body,
-                    None,
-                    &mut Sampler::default(),
-                    Some(&active),
-                );
+            for path in ["/preview", "/draft"] {
+                let r = post(path, &body);
                 assert!(
                     r.body.contains("64:1") && !r.body.contains("<svg"),
                     "{path}"
@@ -638,6 +592,17 @@ mod tests {
                     .contains("64:1")
             );
             assert!(names(dir.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn studio_does_not_link_playback_or_sampling() {
+        let lock = include_str!("../Cargo.lock");
+        for package in ["wallpaper-bind", "wallpaper-studio-project", "wl-svg-bg"] {
+            assert!(
+                !lock.contains(&format!("name = \"{package}\"")),
+                "unexpected dependency: {package}"
+            );
         }
     }
 
@@ -758,55 +723,20 @@ mod tests {
 &overlay.matrix.color=%23395e53&res=1080p&res-custom=";
 
     const PATCH_DESIGN: &str = "icon=punk&icon.punk.rider.spin_rpm=6";
-    const PATCH: &str = r#"view=patch&mode=simulate&sim-cpu=50&cables={"icon.punk.rider.spin_rpm":{"source":"cpu","map":{"kind":"range","out":[2,24]}}}"#;
+    const PATCH: &str = r#"view=patch&sim-cpu=50&cables={"icon.punk.rider.spin_rpm":{"source":"cpu","map":{"kind":"range","out":[2,24]}}}"#;
 
     #[test]
-    fn saved_project_and_editor_preview_agree_for_a_fixed_snapshot() {
-        for (source, sample) in [
-            (
-                "cpu",
-                Samples {
-                    cpu: Some(50.),
-                    ..Samples::default()
-                },
-            ),
-            (
-                "daylight",
-                Samples {
-                    daylight: Some(50.),
-                    ..Samples::default()
-                },
-            ),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("active.json");
-            let patch = PATCH.replace("cpu", source);
-            let body = format!("{PATCH_DESIGN}&{patch}&res-custom=640x360");
-            let saved = super::route(
-                &Method::Post,
-                "/save",
-                &body,
-                None,
-                &mut Sampler::default(),
-                Some(&path),
-            );
-            assert!(saved.body.contains("Project saved."));
-            let project_json = std::fs::read_to_string(&path).unwrap();
-            assert!(!project_json.contains("sim-"));
-            assert!(!project_json.contains("latitude"));
-            assert!(!project_json.contains("longitude"));
-            let mut frames = wallpaper_studio_project::Frames::new(
-                wallpaper_studio_project::load_project(&path).unwrap(),
-            );
-            let svg = frames.step(&sample).unwrap().unwrap();
-            let preview = post("/preview", &body);
-            assert!(preview.body.contains("13 RPM"));
-            let (preview_svg, _) = preview.body.split_once("<!--preview-status-->").unwrap();
-            assert_eq!(preview_svg.trim(), svg.trim());
-        }
-        assert_eq!(
-            get("/playback.js").body,
-            wallpaper_studio_project::PLAYBACK_JS
+    fn draft_reopens_with_design_fallback_not_simulated_speed() {
+        let body = format!("{PATCH_DESIGN}&{PATCH}");
+        let json = project::draft(&cfg::parse(&body)).unwrap();
+        let mut form = project::open(&json).unwrap();
+        form.push(("view".into(), "patch".into()));
+        let reopened = preview(&form);
+        assert!(reopened.body.contains("unavailable · Design"));
+        assert!(
+            reopened
+                .body
+                .contains(&render(&cfg::parse(PATCH_DESIGN)).unwrap())
         );
     }
 
@@ -841,6 +771,48 @@ mod tests {
                 .body
                 .contains(&render(&cfg::parse(PATCH_DESIGN)).unwrap())
         );
+    }
+
+    #[test]
+    fn reactive_exports_preserve_suffix_and_never_bake_readings() {
+        let dir = tempfile::tempdir().unwrap();
+        for reading in ["50", "90"] {
+            let form = cfg::parse(&format!("{PATCH_DESIGN}&{}", PATCH.replace("50", reading)));
+            let reply = export(&form, "", Some(dir.path().into()), true);
+            assert!(reply.body.contains("Saved to"));
+        }
+        let files = names(dir.path());
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|n| n.ends_with(".reactive.svg")));
+        let read = |i: usize| std::fs::read_to_string(dir.path().join(&files[i])).unwrap();
+        let svg = read(0);
+        assert_eq!(svg, read(1));
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let range = doc
+            .descendants()
+            .find(|n| n.has_tag_name(("urn:wl-svg-bg:bindings:1", "range")))
+            .unwrap();
+        assert_eq!(range.attribute("source"), Some("cpu"));
+        assert_eq!(range.attribute("min"), Some("2"));
+        assert_eq!(range.attribute("max"), Some("24"));
+        assert!(svg.contains(&format!("var({},6)", range.attribute("name").unwrap())));
+        assert!(!svg.contains("sim-cpu") && !svg.contains("<script") && !svg.contains("cables"));
+    }
+
+    #[test]
+    fn invalid_or_unrepresentable_exports_leave_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for cables in [
+            "{}",
+            r#"{"seed":{"source":"ram","map":{"kind":"range","out":[0,4294967295]}}}"#,
+            r#"{"icon.park.pompom":{"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":true}]}}}"#,
+            r#"{"background.trihex.motion":{"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":"CLOSEOPEN"}]}}}"#,
+        ] {
+            let form = cfg::parse(&format!("cables={cables}"));
+            let reply = export(&form, "", Some(dir.path().into()), true);
+            assert!(reply.body.contains("id=\"export-error\""), "{cables}");
+            assert!(names(dir.path()).is_empty());
+        }
     }
 
     #[test]
@@ -1127,11 +1099,7 @@ mod tests {
                 .contains("id=\"export-error\" role=\"alert\">could not save")
         );
         assert!(r.body.contains("id=\"error\" role=\"alert\" hidden"));
-        assert!(
-            !preview(&form, &mut Sampler::default())
-                .body
-                .contains("export-error")
-        );
+        assert!(!preview(&form).body.contains("export-error"));
         std::fs::remove_file(&dir).unwrap();
     }
 

@@ -1,25 +1,11 @@
-//! The saved project contains no session, preview or sensor state.
+//! Private browser drafts and explicit import of legacy v1 projects.
 use crate::bindings::{self, Project};
 use crate::cfg::{self, Form};
+use crate::mapping::Samples;
 use crate::schema::{FIELDS, Field};
 use serde::Deserialize;
-use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
-use wallpaper_bind::Samples;
-pub use wallpaper_studio_project::{MAX_BYTES, load_project as load};
 
-pub fn active_path() -> Option<PathBuf> {
-    let absolute = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    absolute("XDG_CONFIG_HOME")
-        .or_else(|| absolute("HOME").map(|p| p.join(".config")))
-        .map(|p| p.join("wallpaper.studio.ui/active.json"))
-}
+pub const MAX_BYTES: usize = 1 << 20;
 
 pub fn from_form(form: &Form) -> Result<Project, String> {
     let (w, h) = crate::resolve(form)?;
@@ -32,28 +18,26 @@ pub fn from_form(form: &Form) -> Result<Project, String> {
     })
 }
 
-pub fn save_project(path: &Path, p: &Project) -> Result<(), String> {
-    bindings::resolve(p, &Samples::default())?;
-    let persist = || -> io::Result<()> {
-        let bytes = serde_json::to_vec(p)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(io::Error::other("project exceeds 1 MiB"));
-        }
-        let dir = path.parent().expect("active document has a directory");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(&bytes)?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
-        Ok(())
-    };
-    persist().map_err(|e| format!("{}: {e}", path.display()))
+pub fn draft(form: &Form) -> Result<String, String> {
+    let p = from_form(form)?;
+    bindings::resolve(&p, &Samples::default())?;
+    let json = serde_json::to_string(&p).map_err(|e| e.to_string())?;
+    if json.len() > MAX_BYTES {
+        return Err("draft exceeds 1 MiB".into());
+    }
+    Ok(json)
 }
 
-pub fn editor_form(p: &Project) -> serde_json::Result<Form> {
+pub fn open(text: &str) -> Result<Form, String> {
+    if text.len() > MAX_BYTES {
+        return Err("draft exceeds 1 MiB".into());
+    }
+    let p: Project = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    bindings::resolve(&p, &Samples::default())?;
+    editor_form(&p).map_err(|e| e.to_string())
+}
+
+fn editor_form(p: &Project) -> serde_json::Result<Form> {
     // Let the generator decode protobuf JSON (numeric enums, quoted numbers,
     // field aliases). Its serializer gives the form one spelling per value.
     let design = serde_json::to_value(bgsvg::params::Parameters::deserialize(&p.design)?)?;
@@ -136,27 +120,17 @@ pub fn editor_form(p: &Project) -> serde_json::Result<Form> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{cfg, route};
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use tiny_http::Method;
-    use wallpaper_bind::Sampler;
 
     #[test]
     fn integral_input_accepts_exponents_but_never_rounds_or_clamps() {
-        let active = tempfile::tempdir().unwrap();
-        let path = active.path().join("active.json");
         let spin = "icon.punk.rider.spin_rpm";
         let form = |rpm| cfg::parse(&format!("icon=punk&{spin}={rpm}"));
-        let save = |rpm| save_project(&path, &from_form(&form(rpm))?);
-        save("1e1").unwrap();
-        let saved = load(&path).unwrap();
+        let saved = from_form(&form("1e1")).unwrap();
         assert_eq!(
             cfg::at_path(&saved.design, spin).unwrap().as_u64(),
             Some(10)
         );
         assert_eq!(cfg::get(&editor_form(&saved).unwrap(), spin), Some("10"));
-        let good = fs::read(&path).unwrap();
         for raw in ["10.0", "100e-1", "0.1e2"] {
             assert_eq!(from_form(&form(raw)).unwrap().design, saved.design);
         }
@@ -168,27 +142,22 @@ mod tests {
             "3.1e1",
             "not-a-number",
         ] {
-            assert!(save(bad).is_err(), "{bad}");
+            assert!(draft(&form(bad)).is_err(), "{bad}");
             assert!(crate::render(&form(bad)).is_err(), "{bad}");
-            assert_eq!(fs::read(&path).unwrap(), good);
         }
     }
 
     #[test]
     fn resaving_keeps_the_camel_case_design_speed_with_an_unavailable_source() {
-        let dir = tempfile::tempdir().unwrap();
-        let active = dir.path().join("active.json");
         let spin = "icon.punk.rider.spin_rpm";
         let original: Project = serde_json::from_value(serde_json::json!({
             "version": 1, "size": [800,600], "design": {"icon":{"punk":{"rider":{"spinRpm":7}}}},
             "cables": { (spin): {"source":"gpu", "map":{"kind":"range","out":[2,24]}} }
         }))
         .unwrap();
-        save_project(&active, &original).unwrap();
-        let form = editor_form(&load(&active).unwrap()).unwrap();
+        let form = open(&serde_json::to_string(&original).unwrap()).unwrap();
         assert_eq!(cfg::get(&form, spin), Some("7"));
-        save_project(&active, &from_form(&form).unwrap()).unwrap();
-        let resolved = bindings::resolve(&load(&active).unwrap(), &Samples::default()).unwrap();
+        let resolved = bindings::resolve(&from_form(&form).unwrap(), &Samples::default()).unwrap();
         assert_eq!(
             resolved.cables[spin].reason,
             Some(bindings::Fallback::Unavailable)
@@ -234,31 +203,14 @@ mod tests {
     }
 
     #[test]
-    fn save_is_private_atomic_and_simulation_free() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("config");
-        let active = root.join("wallpaper.studio.ui/active.json");
+    fn browser_drafts_validate_on_import_and_omit_sessions_and_simulation() {
         let form = cfg::parse(
-            r##"icon=park&icon.park.pompom=on&icon.park.beanie.follow=on&icon.park.rider.spin_rpm=&background=summit&background.summit.snow=NO_SNOW&res-custom=640x480&mode=simulate&sim-cpu=50&cables={"icon.park.rider.spin_rpm":{"source":"cpu","map":{"kind":"range","out":[6,12]}}}"##,
+            r##"icon=park&icon.park.pompom=on&icon.park.beanie.follow=on&icon.park.rider.spin_rpm=&background=summit&background.summit.snow=NO_SNOW&res-custom=640x480&token=secret&sim-cpu=50&cables={"icon.park.rider.spin_rpm":{"source":"cpu","map":{"kind":"range","out":[6,12]}}}"##,
         );
-        route(
-            &Method::Post,
-            "/preview",
-            "",
-            None,
-            &mut Sampler::default(),
-            Some(&active),
-        );
-        assert!(!root.exists());
         let mut p = from_form(&form).unwrap();
-        save_project(&active, &p).unwrap();
-        let good = fs::read(&active).unwrap();
-        assert!(!String::from_utf8_lossy(&good).contains("sim"));
-        assert_eq!(
-            fs::metadata(&active).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let restored = editor_form(&load(&active).unwrap()).unwrap();
+        let good = draft(&form).unwrap();
+        assert!(!good.contains("sim") && !good.contains("secret"));
+        let restored = open(&good).unwrap();
         assert_eq!(cfg::get(&restored, "icon"), Some("park"));
         assert_eq!(cfg::get(&restored, "icon.park.rider.spin_rpm"), Some(""));
         assert!(cfg::get(&restored, "icon.park.beanie.follow").is_some());
@@ -266,18 +218,19 @@ mod tests {
             serde_json::to_value(from_form(&restored).unwrap()).unwrap(),
             serde_json::to_value(&p).unwrap()
         );
+        let rejected = |p: &Project| assert!(open(&serde_json::to_string(p).unwrap()).is_err());
         p.version = 2;
-        assert!(save_project(&active, &p).is_err());
+        rejected(&p);
         p.version = 1;
         p.size[0] = 0;
-        assert!(save_project(&active, &p).is_err());
+        rejected(&p);
         p.size[0] = 640;
         p.cables
             .insert("output".into(), p.cables.values().next().unwrap().clone());
-        assert!(save_project(&active, &p).is_err());
+        rejected(&p);
         p.cables.clear();
         p.design = serde_json::json!({"bogus": 1});
-        assert!(save_project(&active, &p).is_err());
-        assert_eq!(fs::read(&active).unwrap(), good);
+        rejected(&p);
+        assert!(open(&format!("{good}{}", " ".repeat(MAX_BYTES))).is_err());
     }
 }

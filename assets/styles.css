@@ -225,9 +225,8 @@ input[type="number"], input[type="color"], input[type="text"], select {
    rule; below that width it is the media query further down that applies it. */
 .row input[type="checkbox"] { width: 24px; height: 24px; margin: 0; flex: none; }
 .row output { display: block; margin-top: 4px; font: 12px/1.4 ui-monospace, monospace; color: var(--dim); }
-/* the only export there is, so it takes the dock's full width rather than
-   sitting at its content width beside the empty half of a row */
-#dl-svg { width: 100%; }
+#export button, #import-draft { width: 100%; margin-bottom: 8px; }
+#export > label, #draft-status { font-size: 13px; overflow-wrap: anywhere; }
 /* the path a download was written to: the server saves it, so this line is
    the only sign it happened, and a long path wraps rather than widen the dock */
 #saved {

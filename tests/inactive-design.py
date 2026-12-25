@@ -34,7 +34,7 @@ def chart_route(page, path):
 
 def readings(page):
     page.get_by_text('Readings', exact=True).click()
-    page.locator('#mode').select_option('simulate')
+    expect(page.locator('#mode')).to_have_count(0)
 
 
 def check_patch_targets(page, url):
@@ -136,7 +136,7 @@ def check_route_chart(page, url):
     start = page.get_by_label('Output start')
     start.fill('7')
     page.locator('#connect').click()
-    page.locator('#mode').focus()
+    page.locator('#sim-cpu').focus()
     page.mouse.move(0, 0)
     expect(plus).to_have_css('opacity', '0')
     chart_route(page, 'seed').hover()
@@ -149,11 +149,10 @@ def check_route_chart(page, url):
     expect(page.get_by_role('dialog')).to_have_count(0)
     chart_route(page, motion).locator('svg').click()
     page.locator('#disconnect').click()
-    page.locator('#mode').select_option('live')
     single_source = routes.get_by_role('button', name=re.compile('^CPU ·'))
     single_source.focus()
     with page.expect_response(lambda r: r.url.endswith('/preview')):
-        pass
+        page.locator('#stage').evaluate("el => htmx.trigger(el, 'patch-preview')")
     expect(single_source).to_be_focused()
     page.keyboard.press('Enter')
     expect(start).to_have_value('7')
@@ -169,6 +168,104 @@ def check_route_chart(page, url):
             page.keyboard.press('Escape')
     assert json.loads(saved.input_value())['seed']['source'] == 'ram'
     print('Chart addition, branching, hover, keyboard editing and explicit replacement verified')
+
+
+def check_reactive(page, url, root):
+    page.goto(url)
+    page.locator('#dl-reactive').click()
+    expect(page.locator('#export-error')).to_contain_text('Connect')
+    assert not list((root / 'downloads').iterdir())
+    page.locator('label[for="mood-zine"]').click()
+    page.locator('label[for="f-icon-park"]').click()
+    page.locator('#f-icon-park-rider-spin_rpm').fill('0')
+    page.locator('#res-custom').fill('640x480')
+    page.locator('label[for="patch-view"]').click()
+    readings(page)
+    page.locator('#sim-cpu').fill('80')
+    add_output(page, 'CPU')
+    connect(page, 'icon.park.rider.spin_rpm')
+    expect(page.locator('#routes')).to_contain_text('24 RPM')
+    connect(page, 'icon.park.pompom')
+    connect(page, 'icon.park.rider.bpm')
+    add_output(page, 'RAM')
+    connect(page, 'zine.spot', 'RAM')
+    chart_route(page, 'zine.spot').click()
+    for i in [1, 2]:
+        page.get_by_label(f'Stop {i} value').fill('#00ff00')
+    page.locator('#connect').click()
+    expect(page.locator('#routes')).to_contain_text('zine.spot')
+    with page.expect_navigation():
+        page.locator('#dl-reactive').click()
+    expect(page.locator('#saved')).to_contain_text('.reactive.svg')
+    svg, = (root / 'downloads').glob('*.reactive.svg')
+    ns = '{urn:wl-svg-bg:bindings:1}'
+    tree = ET.parse(svg)
+    block = tree.find('./{http://www.w3.org/2000/svg}metadata/' + ns + 'bindings')
+    assert len(block) == 4
+    switch = block.find(ns + 'threshold')
+    assert [s.get('at') for s in switch] == ['0', '50']
+    ids = [e.get('id') for e in tree.iter() if e.get('id')]
+    assert len(ids) == len(set(ids)) and not tree.findall('.//{http://www.w3.org/2000/svg}script')
+    if len(sys.argv) > 1:
+        shutil.copy(svg, sys.argv[1])
+    page.goto(svg.as_uri())
+    group = page.locator('svg > g')
+    expect(group).to_have_count(2)
+    expect(group.nth(0)).to_have_css('opacity', '1')
+    expect(group.nth(1)).to_have_css('opacity', '0')
+    spin = group.nth(0).locator('.zspin').first
+    ink = group.nth(0).locator('[fill^="var(--spot"]').first
+    expect(ink).to_have_css('fill', 'rgb(230, 57, 70)')
+    expect(spin).to_have_css('animation-duration', '0s')
+    page.evaluate('''name => {
+      const style = document.documentElement.style;
+      style.setProperty('--rpm', '12'); style.setProperty('--spot', '#00ff00');
+      style.setProperty('--bpm', '120'); style.setProperty(name, '1');
+    }''', switch.get('name'))
+    expect(ink).to_have_css('fill', 'rgb(0, 255, 0)')
+    expect(spin).to_have_css('animation-duration', '5s')
+    expect(group.nth(0)).to_have_css('opacity', '0')
+    expect(group.nth(1)).to_have_css('opacity', '1')
+    expect(group.nth(0).locator('.zpom').first).to_have_css('animation-name', 'none')
+    expect(group.nth(1).locator('.zpom').first).to_have_css('animation-duration', '0.5s')
+    page.evaluate('document.documentElement.removeAttribute("style")')
+    expect(ink).to_have_css('fill', 'rgb(230, 57, 70)')
+    expect(group.nth(0)).to_have_css('opacity', '1')
+    svg.unlink()
+    print('Standalone SVG: Design fallback, switches, animation speed and color respond to CSS')
+
+    page.goto(url)
+    page.locator('label[for="f-overlay-matrix"]').click()
+    page.locator('label[for="patch-view"]').click()
+    add_output(page, 'Temperature')
+    connect(page, 'overlay.matrix.angle', 'Temperature')
+    add_output(page, 'Battery')
+    connect(page, 'overlay.matrix.color', 'Battery')
+    chart_route(page, 'overlay.matrix.color').click()
+    page.get_by_label('Override PLUGGED').check()
+    page.get_by_label('PLUGGED value').fill('#ff000080')
+    page.locator('#connect').click()
+    with page.expect_navigation():
+        page.locator('#dl-reactive').click()
+    svg, = (root / 'downloads').glob('*.reactive.svg')
+    block = ET.parse(svg).find('./{http://www.w3.org/2000/svg}metadata/' + ns + 'bindings')
+    angle = block.find(ns + 'range')
+    assert (angle.get('low'), angle.get('high')) == ('40', '85')
+    override = block.find(ns + 'color/' + ns + 'override')
+    assert override.attrib == {'state': 'PLUGGED', 'value': '#ff000080'}
+    page.goto(svg.as_uri())
+    rain = page.locator('.live-rain')
+    expect(rain).to_have_css('opacity', '0')
+    page.evaluate('''() => {
+      document.documentElement.style.setProperty('--angle', '90');
+      document.documentElement.style.setProperty('--rain', '#ff000080');
+    }''')
+    expect(rain).to_have_css('opacity', '1')
+    expect(rain).to_have_css('transform', 'matrix(0, 1, -1, 0, 0, 0)')
+    expect(rain.locator('text').first).to_have_css('transform', 'matrix(0, -1, 1, 0, 0, 0)')
+    expect(rain.locator('.matrix')).to_have_css('fill', 'rgba(255, 0, 0, 0.5)')
+    svg.unlink()
+    print('Matrix angle keeps glyphs upright; input bounds and RGBA overrides survive export')
 
 
 def check_touch_chart(browser, url):
@@ -189,7 +286,8 @@ def check_touch_chart(browser, url):
 
 
 def check(page, url, root):
-    page.on("console", lambda msg: print(msg.text) if msg.type == "error" else None)
+    errors = []
+    page.on('console', lambda msg: errors.append(msg.text) if msg.type == 'error' else None)
     page.goto(url)
     def choose(control):
         page.locator(f'label[for="{control}"]').click()
@@ -213,10 +311,13 @@ def check(page, url, root):
     choose('patch-view')
     add_output(page, 'CPU')
     connect(page, 'seed')
-    submit(page.get_by_role('button', name='Save project').click, '/save')
-    expect(page.locator('#project-status')).to_have_text('Project saved.')
+    submit(page.locator('#save-draft').click, '/draft')
+    expect(page.locator('#draft-status')).to_have_text('Draft saved in this browser.')
     active = root / 'config/wallpaper.studio.ui/active.json'
-    project = json.loads(active.read_text())
+    assert not active.exists()
+    def saved():
+        return json.loads(page.evaluate("localStorage.getItem('wallpaper.studio.draft.v1')"))
+    project = saved()
     assert project['design']['icon'] == {'ship': {}} and project['size'] == [640, 480]
     assert project['cables']['seed']['source'] == 'cpu'
     assert set(project) == {'version', 'size', 'design', 'cables'}
@@ -232,28 +333,68 @@ def check(page, url, root):
     choose('mood-zine')
     choose('f-icon-punk')
     assert rpm.is_visible() and rpm.input_value() == '31'
-    choose('patch-view')
-    assert rpm.is_hidden()
-    page.evaluate("document.addEventListener('invalid', e => window.rejected = e.target.name, true)")
-    for button in ['#save-project', '#dl-svg']:
-        page.evaluate('window.rejected = null')
+    for button in ['#save-draft', '#dl-svg', '#dl-reactive']:
+        choose('mood-blueprint')  # The invalid field can be hidden behind both tabs.
+        choose('f-overlay-matrix')  # Changing other controls must not deactivate Punk.
+        choose('patch-view')
+        assert rpm.is_hidden()
         page.locator(button).click()
-        assert page.evaluate('window.rejected') == 'icon.punk.rider.spin_rpm'
-    print('Active Punk 31 rejected natively from Patch Bay for Save and Export')
+        expect(rpm).to_be_focused()
+        assert rpm.evaluate('el => el.validity.rangeOverflow && el.validationMessage')
+    print('Save and Export reveal and focus invalid Punk RPM from Patch Bay')
+    choose('patch-view')
     # Even a POST bypassing native validation must not overwrite Ship.
-    submit(lambda: page.locator('#cfg').evaluate("f => { f.action = '/save'; f.submit(); }"), '/save')
-    assert 'Not saved: icon.punk.rider.spin_rpm: expected 0–30' in page.locator('#project-status').inner_text()
-    assert json.loads(active.read_text()) == project
+    submit(lambda: page.locator('#cfg').evaluate("f => { f.action = '/draft'; f.submit(); }"), '/draft')
+    expect(page.locator('#export-error')).to_contain_text('Not saved: icon.punk.rider.spin_rpm: expected 0–30')
+    assert saved() == project
     assert not rpm.evaluate('el => el.checkValidity()'), 'active on a fresh Patch Bay page'
     print('Server refused active 31; saved Ship intact')
+    active.parent.mkdir()
+    legacy = {**project, 'design': {'icon': {'punk': {}}}}
+    active.write_text(json.dumps(legacy))
     page.goto(url)
+    page.wait_for_url(url + 'open')
     expect(page.locator('#f-icon-ship')).to_be_checked()
     choose('patch-view')
     expect(chart_route(page, 'seed')).to_be_visible()
     assert json.loads(page.locator('#cables').input_value()) == project['cables']
+    page.locator('#res-custom').fill('720x480')
+    upload = page.locator('#import-draft')
+    bad_target = '<img id=untrusted>'
+    for bad in [b'{', json.dumps({**legacy, 'cables': {bad_target: project['cables']['seed']}}).encode()]:
+        upload.set_input_files({'name': 'bad.json', 'mimeType': 'application/json', 'buffer': bad})
+        expect(page.locator('#draft-status')).to_contain_text('Could not open')
+        expect(page.locator('#res-custom')).to_have_value('720x480')
+        expect(chart_route(page, 'seed')).to_be_visible()
+        assert saved() == project
+    expect(page.locator('#draft-status')).to_contain_text(bad_target)
+    expect(page.locator('#untrusted')).to_have_count(0)
+    print('Malformed and invalid imports preserve edits and display errors as text')
+    with page.expect_navigation():
+        upload.set_input_files(active)
+    expect(page.locator('#f-icon-punk')).to_be_checked()
+    assert saved() == project and json.loads(active.read_text()) == legacy
+    print('Browser draft restored, legacy file ignored until explicit import and left intact')
+
+    path = 'icon.punk.chatter'
+    stops = [{'at': i / 25000, 'value': True} for i in range(25000)]
+    cable = {'source': 'cpu', 'map': {'kind': 'threshold', 'stops': stops}}
+    large = json.dumps({**legacy, 'cables': {path: cable}}, separators=(',', ':')).encode()
+    assert len(large) < 1 << 20
+    with page.expect_navigation():
+        upload.set_input_files({'name': 'large.json', 'mimeType': 'application/json', 'buffer': large})
+    with page.expect_response(lambda r: r.url.endswith('/preview')) as preview:
+        choose('patch-view')
+    assert preview.value.ok and len(preview.value.request.post_data) > 1 << 20
+    expect(chart_route(page, path)).to_be_visible()
+    with page.expect_navigation() as nav:
+        page.locator('#save-draft').click()
+    assert nav.value.ok and len(nav.value.request.post_data) > 1 << 20
+    assert saved()['cables'][path]['map']['stops'] == stops
+    assert not errors, errors
+    print('25,000-stop import previews and saves with encoded forms over 1 MiB')
     if len(sys.argv) > 1:
-        for file in [active, svg]:
-            shutil.copy(file, sys.argv[1])
+        shutil.copy(svg, sys.argv[1])
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -286,6 +427,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 check_touch_chart(browser, url)
                 check_effective_targets(page, url)
                 check_patch_targets(page, url)
+                check_reactive(page, url, root)
                 check(page, url, root)
                 browser.close()
         finally:

@@ -6,10 +6,10 @@
 //! object outlived every edit; a config built fresh per request only ever has
 //! to decline to add.
 
+pub use crate::path::at_path;
+use crate::path::set;
 use crate::schema::{FIELDS, Field};
 use serde_json::{Value, json};
-pub use wallpaper_studio_project::path::at_path;
-use wallpaper_studio_project::path::set;
 
 pub type Form = Vec<(String, String)>;
 
