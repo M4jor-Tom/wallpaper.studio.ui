@@ -22,7 +22,7 @@ pub fn render(p: &Project) -> Result<String, String> {
     for (i, (key, cable)) in p.cables.iter().enumerate() {
         if checked.cables[key].reason != Some(Fallback::Unavailable) {
             return Err(format!(
-                "{key}: inactive route; enable its Design element or disconnect it"
+                "{key}: inactive route; reactivate the target in Design. You can then disconnect it in Patch Bay and restore your Design"
             ));
         }
         let name = match key.as_str() {
@@ -65,14 +65,26 @@ pub fn render(p: &Project) -> Result<String, String> {
     for (i, (design, opacity)) in drawings.into_iter().enumerate() {
         let svg = drawing(p, &design)?;
         let (root, content) = svg.split_once('>').ok_or("Missing SVG root")?;
-        if i == 0 {
-            write!(out, "{root}>{metadata}").unwrap();
-        }
         let body = content
             .trim_end()
             .strip_suffix("</svg>")
             .ok_or("Incomplete SVG")?;
         if multiple {
+            let (drawing_label, body) = body
+                .strip_prefix("<title>")
+                .and_then(|s| s.split_once("</title>"))
+                .ok_or("Missing SVG title")?;
+            if i == 0 {
+                let root = root
+                    .strip_suffix(&format!(r#" aria-label="{drawing_label}""#))
+                    .ok_or("Missing SVG label")?;
+                let label = "Reactive wallpaper";
+                write!(
+                    out,
+                    r#"{root} aria-label="{label}"><title>{label}</title>{metadata}"#
+                )
+                .unwrap();
+            }
             // SVG fragments share an ID and stylesheet namespace. A class such as
             // .zeye exists even in drawings where its animation is switched off.
             let scoped = body
@@ -86,7 +98,7 @@ pub fn render(p: &Project) -> Result<String, String> {
             )
             .unwrap();
         } else {
-            out.push_str(body);
+            write!(out, "{root}>{metadata}{body}").unwrap();
         }
         if out.len() + 7 > MAX_BYTES {
             return Err("Reactive SVG exceeds 16 MiB; simplify the scene".into());
@@ -176,22 +188,14 @@ fn declaration(xml: &mut String, name: &str, c: &Cable, values: &[Value]) -> Res
         Mapping::Threshold { .. } => values.iter().position(|x| x == v).unwrap().to_string(),
         _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
     };
-    let mut previous = -1.;
     let mut stop = |at: f64, value: &str| {
         let percent = at * 100.;
-        // v1 divides the parsed percentage by 100. Even one ULP can flip a switch.
-        let position = percent / 100.;
-        if matches!(c.map, Mapping::Threshold { .. }) && position != at {
+        // v1 divides by 100. Even one ULP can flip a switch or shift a tight ramp.
+        if percent / 100. != at {
             return Err(format!(
-                "{name}: threshold {at} cannot be represented exactly as an SVG percentage"
+                "{name}: {tag} stop {at} cannot be represented exactly as an SVG percentage"
             ));
         }
-        if position <= previous {
-            return Err(format!(
-                "{name}: stop positions too close for SVG percentages"
-            ));
-        }
-        previous = position;
         write!(xml, r#"<stop at="{percent}" value="{value}"/>"#).unwrap();
         Ok(())
     };
@@ -331,7 +335,7 @@ mod tests {
         };
         let preview = bindings::resolve(&draft, &samples).unwrap();
         assert_eq!(preview.scene["icon"]["punk"]["chatter"], true);
-        assert!(render(&draft).is_err_and(|e| e.contains("threshold 0.776")));
+        assert!(render(&draft).is_err_and(|e| e.contains("threshold stop 0.776")));
 
         let control = project::from_form(&cfg::parse(&form.replace("0.776", "0.8"))).unwrap();
         assert!(
@@ -339,6 +343,46 @@ mod tests {
                 .unwrap()
                 .contains(r#"<stop at="80" value="1"/>"#)
         );
+    }
+
+    #[test]
+    fn color_percentages_must_preserve_the_preview_ramp() {
+        let form = r##"icon=punk&cables={"zine.spot":{"source":"temperature","bounds":[0,125],"map":{"kind":"color_ramp","stops":[{"at":0.7759999999999999,"value":"#000000"},{"at":0.776,"value":"#ffffff"}]}}}"##;
+        let ramp = |end: f64| {
+            project::from_form(&cfg::parse(&form.replace("0.776", &end.to_string()))).unwrap()
+        };
+        let samples = Samples {
+            temperature: Some(97.),
+            ..Default::default()
+        };
+        let spot =
+            |p: &Project| bindings::resolve(p, &samples).unwrap().scene["zine"]["spot"].clone();
+        let draft = ramp(0.776);
+        assert_eq!(spot(&draft), "#ffffff");
+        assert_eq!(spot(&ramp(0.776 * 100. / 100.)), "#808080");
+        assert!(render(&draft).is_err_and(|e| e.contains("color stop 0.776")));
+        assert!(
+            render(&ramp(0.8))
+                .unwrap()
+                .contains(r##"<stop at="80" value="#ffffff"/>"##)
+        );
+    }
+
+    #[test]
+    fn gear_variants_share_one_neutral_root_title_and_label() {
+        let draft = project::from_form(&cfg::parse(
+            r#"icon=punk&cables={"icon.punk.rider.gear":{"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":"CROSSED_SKIS"}]}}}"#,
+        )).unwrap();
+        let svg = render(&draft).unwrap();
+        let doc = parse(&svg).unwrap();
+        let root = doc.root_element();
+        let label = root.attribute("aria-label").unwrap();
+        assert_eq!(label, "Reactive wallpaper");
+        let mut titles = doc.descendants().filter(|n| n.has_tag_name("title"));
+        let title = titles.next().unwrap();
+        assert_eq!(title.parent(), Some(root));
+        assert_eq!(title.text(), Some(label));
+        assert!(titles.next().is_none());
     }
 
     #[test]

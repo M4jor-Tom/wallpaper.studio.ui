@@ -22,7 +22,7 @@
     <section id="replacement" hidden><p id="replace-message"></p><button type="button" id="replace">Replace</button></section>
   </dialog>
   <details><summary>Readings</summary>
-    <p>Simulated preview only. Leave a reading blank to see the Design fallback. Live readings come from the player.</p>
+    <p>Simulated preview only. Blank readings use the Design fallback, but power state overrides still apply when battery charge is blank. Live readings come from the player.</p>
     <dl class="meters">{% for (id,label,_,_) in patch.sources %}<dt>{{ label }}</dt><dd id="reading-{{ id }}">—</dd>{% endfor %}</dl>
     <fieldset id="simulation"><legend>Simulate readings</legend>
       <label>Power state<select id="sim-state" name="sim-state">{% for state in ["ON_BATTERY","PLUGGED","NO_BATTERY"] %}<option{% if patch.state == *state %} selected{% endif %}>{{ state }}</option>{% endfor %}</select></label>

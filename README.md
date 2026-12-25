@@ -139,10 +139,10 @@ rain field rotates while its characters stay upright; at rest the original field
 is used. The live field's diagonal may be at most eight times the short side.
 Switches and seeds select pre-rendered drawings. The export supports up to 16
 combinations including Design, seeds below 16777216, 16 MiB and 250,000 XML nodes.
-Studio rejects inactive routes, invalid combinations and thresholds that would
-shift when converted to percentages. Adjust the stop, narrow the seed range or
-disconnect a switch if needed. Use a current browser with
-CSS `round()`, `abs()` and `@scope` support.
+Studio rejects inactive routes, invalid combinations and any color or threshold
+stop whose position would shift when converted to a percentage and back. Adjust
+the stop, narrow the seed range or disconnect a switch if needed. Use a current
+browser with CSS `round()`, `abs()` and `@scope` support.
 
 ## The renderer and bindings
 
