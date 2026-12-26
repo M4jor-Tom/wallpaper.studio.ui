@@ -1,0 +1,17 @@
+{
+  "base": "master",
+  "ci": "none",
+  "formatter": "rustfmt",
+  "reviewer": {
+    "focus": "the HTTP boundary: request parsing, routes and what is written into exported files",
+    "name": "http",
+    "paths": [
+      "src/main.rs",
+      "src/reactive.rs"
+    ]
+  },
+  "rules": [],
+  "stack": "rust",
+  "stop_hook": true,
+  "threshold": 80
+}

@@ -183,8 +183,23 @@
             pkgs.clippy
             pkgs.rustfmt
             pkgs.protobuf
+            # What `make verify` and the hooks call.
+            pkgs.gnumake
+            pkgs.cargo-mutants
+            pkgs.jq
+            pkgs.nodejs
+            pkgs.shellcheck
+            pkgs.actionlint
+            pkgs.check-jsonschema
+            pkgs.typos
           ];
           PROTOC = "${pkgs.protobuf}/bin/protoc";
+          # Don't point Git at a missing hook when entering from another repo.
+          shellHook = ''
+            if [ -x .githooks/pre-commit ]; then
+              git config core.hooksPath .githooks || true
+            fi
+          '';
         };
       });
     };
