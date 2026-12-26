@@ -1,5 +1,5 @@
 {
-  description = "wallpaper.studio.ui — browser editor for bgsvg configs";
+  description = "wallpaper.studio.ui — browser editor for wallpaper-studio-svg configs";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -79,11 +79,11 @@
             cargoLock = {
               lockFile = ./Cargo.lock;
               outputHashes = {
-                "bgsvg-0.1.0" = "sha256-ZpDMOzOq6c6SugzUfDMTqWJIeUey4g1gNZ4ZcD6bzw0=";
+                "wallpaper-studio-svg-0.1.0" = "sha256-nnORvmxLGhBEVOrZ96FeaFGGh87Fku8mQhxdA7oaIIk=";
               };
             };
 
-            # bgsvg's build.rs shells out to protoc
+            # wallpaper-studio-svg's build.rs shells out to protoc
             nativeBuildInputs = [ pkgs.protobuf ];
             PROTOC = "${pkgs.protobuf}/bin/protoc";
           };

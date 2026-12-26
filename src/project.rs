@@ -40,7 +40,9 @@ pub fn open(text: &str) -> Result<Form, String> {
 fn editor_form(p: &Project) -> serde_json::Result<Form> {
     // Let the generator decode protobuf JSON (numeric enums, quoted numbers,
     // field aliases). Its serializer gives the form one spelling per value.
-    let design = serde_json::to_value(bgsvg::params::Parameters::deserialize(&p.design)?)?;
+    let design = serde_json::to_value(wallpaper_studio_svg::params::Parameters::deserialize(
+        &p.design,
+    )?)?;
     let mut form = Form::new();
     for field in FIELDS {
         let path = field.path();
@@ -97,7 +99,7 @@ fn editor_form(p: &Project) -> serde_json::Result<Form> {
         }
     }
     let [w, h] = p.size;
-    if let Some((name, _)) = bgsvg::params::RESOLUTIONS
+    if let Some((name, _)) = wallpaper_studio_svg::params::RESOLUTIONS
         .iter()
         .find(|(_, size)| *size == (w, h))
     {
@@ -110,7 +112,7 @@ fn editor_form(p: &Project) -> serde_json::Result<Form> {
         serde_json::to_string(&p.cables).expect("validated cables"),
     ));
     form.extend(
-        bgsvg::mood::Mood::ALL
+        wallpaper_studio_svg::mood::Mood::ALL
             .iter()
             .map(|m| ("mood".into(), m.as_str().into())),
     );
@@ -176,7 +178,8 @@ mod tests {
             assert_eq!(matrix["angle"], 11.25);
             assert_eq!(
                 crate::render(&form).unwrap(),
-                bgsvg::render_to_string(&p.design.to_string(), p.size[0], p.size[1]).unwrap()
+                wallpaper_studio_svg::render_to_string(&p.design.to_string(), p.size[0], p.size[1])
+                    .unwrap()
             );
             assert_eq!(from_form(&form).unwrap().design, p.design);
         }
@@ -196,8 +199,9 @@ mod tests {
             assert_eq!(cfg::get(&form, "seed"), Some("0"));
             let reopened = from_form(&form).unwrap();
             assert!(cfg::at_path(&reopened.design, "icon.punk.rider.bpm").is_none());
-            let render =
-                |p: &Project| bgsvg::render_to_string(&p.design.to_string(), 640, 360).unwrap();
+            let render = |p: &Project| {
+                wallpaper_studio_svg::render_to_string(&p.design.to_string(), 640, 360).unwrap()
+            };
             assert_eq!(render(&p), render(&reopened));
         }
     }

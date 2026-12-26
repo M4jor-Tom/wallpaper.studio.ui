@@ -198,7 +198,7 @@ def check_reactive(page, url, root):
         page.locator('#dl-reactive').click()
     expect(page.locator('#saved')).to_contain_text('.reactive.svg')
     svg, = (root / 'downloads').glob('*.reactive.svg')
-    ns = '{urn:wl-svg-bg:bindings:1}'
+    ns = '{urn:wallpaper-play:bindings:1}'
     tree = ET.parse(svg)
     block = tree.find('./{http://www.w3.org/2000/svg}metadata/' + ns + 'bindings')
     assert len(block) == 4

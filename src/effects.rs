@@ -53,9 +53,9 @@ impl When {
             Self::Not(off) => value.as_str().is_some_and(|s| s != *off),
             Self::On => value.as_bool() == Some(true),
             Self::PositiveInteger => value.as_f64().is_some_and(|n| n.round() > 0.),
-            Self::VisibleInk => value
-                .as_str()
-                .is_some_and(|s| bgsvg::color::hex_rgba(s).is_ok_and(|(_, alpha)| alpha > 0.)),
+            Self::VisibleInk => value.as_str().is_some_and(|s| {
+                wallpaper_studio_svg::color::hex_rgba(s).is_ok_and(|(_, alpha)| alpha > 0.)
+            }),
         }
     }
 

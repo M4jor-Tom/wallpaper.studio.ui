@@ -1,4 +1,4 @@
-// The sole producer of svgText is the validated bgsvg renderer. XML parsing
+// The sole producer of svgText is the validated wallpaper-studio-svg renderer. XML parsing
 // checks a frame is complete; it is not a sanitizer for arbitrary SVG.
 window.updateWallpaper = (() => {
   let lastFrame;

@@ -5,8 +5,8 @@ use crate::cfg::{Form, follow_key, get, picker_alpha};
 use crate::mapping::Source;
 use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use askama::Template;
-use bgsvg::mood::{MOODS, Mood};
 use std::fmt::Write;
+use wallpaper_studio_svg::mood::{MOODS, Mood};
 
 fn label(path: &str) -> &'static str {
     match path {
@@ -616,7 +616,7 @@ mod tests {
             patch: patch(&Form::new()),
             theme,
             controls: controls(None),
-            resolutions: &bgsvg::params::RESOLUTIONS,
+            resolutions: &wallpaper_studio_svg::params::RESOLUTIONS,
             res: "1080p".into(),
             res_custom: String::new(),
             error: String::new(),
@@ -677,7 +677,11 @@ mod tests {
             }
         }
         names.extend(MOODS.iter().map(|(k, _)| *k));
-        names.extend(bgsvg::mood::Mood::ALL.iter().map(|m| m.as_str()));
+        names.extend(
+            wallpaper_studio_svg::mood::Mood::ALL
+                .iter()
+                .map(|m| m.as_str()),
+        );
         for n in names {
             assert!(safe(n), "{n:?} is not selector-safe");
         }

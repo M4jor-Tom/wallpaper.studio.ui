@@ -255,7 +255,7 @@ mod tests {
                 let pointer = format!("/{}", p.replace('.', "/"));
                 assert_eq!(cfg.pointer(&pointer), Some(&json!(true)), "{p}");
             }
-            bgsvg::render_to_string(&cfg.to_string(), 320, 180)
+            wallpaper_studio_svg::render_to_string(&cfg.to_string(), 320, 180)
                 .unwrap_or_else(|e| panic!("{head}: {e:?}"));
         }
     }
@@ -405,7 +405,7 @@ mod tests {
                         ("overlay.matrix", rain),
                     ]);
                     let cfg = build(&f).to_string();
-                    bgsvg::render_to_string(&cfg, 320, 180)
+                    wallpaper_studio_svg::render_to_string(&cfg, 320, 180)
                         .unwrap_or_else(|e| panic!("{cfg} was rejected: {e}"));
                 }
             }

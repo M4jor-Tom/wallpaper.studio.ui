@@ -83,16 +83,17 @@ fn theme_of(cookie: Option<&str>) -> &'static str {
 /// would fall back to the preset instead of letting parse_res reject it.
 fn resolve(form: &Form) -> Result<(u32, u32), String> {
     let custom = cfg::get(form, "res-custom").unwrap_or("");
-    let preset = cfg::get(form, "res").unwrap_or(bgsvg::params::RESOLUTIONS[0].0);
+    let preset = cfg::get(form, "res").unwrap_or(wallpaper_studio_svg::params::RESOLUTIONS[0].0);
     let spec = if custom.is_empty() { preset } else { custom };
-    let (w, h) = bgsvg::params::parse_res(spec).map_err(|e| e.to_string())?;
+    let (w, h) = wallpaper_studio_svg::params::parse_res(spec).map_err(|e| e.to_string())?;
     bindings::validate_size([w, h])?;
     Ok((w, h))
 }
 
 fn render(form: &Form) -> Result<String, String> {
     let (w, h) = resolve(form)?;
-    bgsvg::render_to_string(&cfg::build(form)?.to_string(), w, h).map_err(|e| e.to_string())
+    wallpaper_studio_svg::render_to_string(&cfg::build(form)?.to_string(), w, h)
+        .map_err(|e| e.to_string())
 }
 
 /// The page, optionally carrying a failed export independently of the preview.
@@ -121,9 +122,9 @@ fn view(form: Option<&Form>, theme: &'static str, export_error: String) -> Page 
         patch: page::patch(f),
         theme,
         controls: controls(form),
-        resolutions: &bgsvg::params::RESOLUTIONS,
+        resolutions: &wallpaper_studio_svg::params::RESOLUTIONS,
         res: cfg::get(f, "res")
-            .unwrap_or(bgsvg::params::RESOLUTIONS[0].0)
+            .unwrap_or(wallpaper_studio_svg::params::RESOLUTIONS[0].0)
             .to_string(),
         res_custom: cfg::get(f, "res-custom").unwrap_or("").to_string(),
         error,
@@ -251,7 +252,7 @@ fn patch_preview(form: &Form, fragment: &mut Preview) -> Result<String, String> 
                 inactive: matches!(result.reason, Some(Fallback::Inactive | Fallback::NoEffect)),
             });
     }
-    bgsvg::render_to_string(&r.scene.to_string(), w, h).map_err(|e| e.to_string())
+    wallpaper_studio_svg::render_to_string(&r.scene.to_string(), w, h).map_err(|e| e.to_string())
 }
 
 fn preview(form: &Form) -> Reply {
@@ -324,14 +325,15 @@ fn export(form: &Form, theme: &'static str, dir: Option<PathBuf>, reactive: bool
     let publish = || -> Result<PathBuf, String> {
         let (w, h) = resolve(form)?;
         let design = cfg::build(form)?;
-        let (_, scene) = bgsvg::load(&design.to_string()).map_err(|e| e.to_string())?;
+        let (_, scene) =
+            wallpaper_studio_svg::load(&design.to_string()).map_err(|e| e.to_string())?;
         let (suffix, svg) = if reactive {
             (
                 "reactive.svg",
                 reactive::render(&project::from_form(form)?)?,
             )
         } else {
-            ("svg", bgsvg::svg::build_svg(w, h, &scene))
+            ("svg", wallpaper_studio_svg::svg::build_svg(w, h, &scene))
         };
         let name = format!("{}-{}-{w}x{h}.{suffix}", scene.prefix(), scene.slug());
         let dir = dir.ok_or("nowhere to save: neither XDG_DOWNLOAD_DIR nor HOME is set")?;
@@ -598,7 +600,11 @@ mod tests {
     #[test]
     fn studio_does_not_link_playback_or_sampling() {
         let lock = include_str!("../Cargo.lock");
-        for package in ["wallpaper-bind", "wallpaper-studio-project", "wl-svg-bg"] {
+        for package in [
+            "wallpaper-bind",
+            "wallpaper-studio-project",
+            "wallpaper-play",
+        ] {
             assert!(
                 !lock.contains(&format!("name = \"{package}\"")),
                 "unexpected dependency: {package}"
@@ -608,7 +614,8 @@ mod tests {
 
     #[test]
     fn the_renderer_is_linked() {
-        let svg = bgsvg::render_to_string("{}", 640, 360).expect("the empty config renders");
+        let svg = wallpaper_studio_svg::render_to_string("{}", 640, 360)
+            .expect("the empty config renders");
         assert!(
             svg.starts_with("<svg"),
             "expected an SVG document, got {:.40}",
@@ -790,7 +797,7 @@ mod tests {
         let doc = roxmltree::Document::parse(&svg).unwrap();
         let range = doc
             .descendants()
-            .find(|n| n.has_tag_name(("urn:wl-svg-bg:bindings:1", "range")))
+            .find(|n| n.has_tag_name(("urn:wallpaper-play:bindings:1", "range")))
             .unwrap();
         assert_eq!(range.attribute("source"), Some("cpu"));
         assert_eq!(range.attribute("min"), Some("2"));
@@ -1020,7 +1027,7 @@ mod tests {
     fn a_download_is_saved_under_the_name_the_cli_gives_it() {
         let dir = scratch("cli-name");
         let r = download(&cfg::parse(DEFAULTS), "", Some(dir.clone()));
-        // bgsvg's own lib.rs writes {prefix}-{slug}-{w}x{h}.svg
+        // wallpaper-studio-svg's own lib.rs writes {prefix}-{slug}-{w}x{h}.svg
         let name = "trihex-static-rotate-hexatri-none-none-1920x1080.svg";
         assert_eq!(names(&dir), [name]);
         let saved = std::fs::read_to_string(dir.join(name)).unwrap();

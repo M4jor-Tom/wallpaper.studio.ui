@@ -3,9 +3,9 @@ use crate::bindings::{self, Fallback, Project};
 use crate::mapping::{Cable, Mapping, Samples};
 use crate::schema::{FIELDS, Field};
 use crate::{page, path};
-use bgsvg::params::Glyph;
 use serde_json::{Value, json};
 use std::fmt::Write;
+use wallpaper_studio_svg::params::Glyph;
 
 const MAX_BYTES: usize = 16 << 20;
 // Each structural combination needs a separate drawing, including Design.
@@ -17,7 +17,8 @@ pub fn render(p: &Project) -> Result<String, String> {
     if p.cables.is_empty() {
         return Err("Connect a Patch Bay route or export the Design SVG".into());
     }
-    let mut metadata = String::from(r#"<metadata><bindings xmlns="urn:wl-svg-bg:bindings:1">"#);
+    let mut metadata =
+        String::from(r#"<metadata><bindings xmlns="urn:wallpaper-play:bindings:1">"#);
     let mut drawings = vec![(p.design.clone(), String::from("1"))];
     for (i, (key, cable)) in p.cables.iter().enumerate() {
         if checked.cables[key].reason != Some(Fallback::Unavailable) {
@@ -227,11 +228,11 @@ fn declaration(xml: &mut String, name: &str, c: &Cable, values: &[Value]) -> Res
 
 fn drawing(p: &Project, design: &Value) -> Result<String, String> {
     let [w, h] = p.size;
-    let (_, mut scene) = bgsvg::load(&design.to_string())
+    let (_, mut scene) = wallpaper_studio_svg::load(&design.to_string())
         .map_err(|e| format!("Invalid reactive combination: {e}"))?;
     let has = |key: &str| p.cables.contains_key(key);
     if has("zine.spot") {
-        if !scene.uses(bgsvg::mood::Mood::Zine) {
+        if !scene.uses(wallpaper_studio_svg::mood::Mood::Zine) {
             return Err("zine.spot requires a Zine background or icon".into());
         }
         scene.spot = format!("var(--spot,{})", scene.spot);
@@ -265,7 +266,7 @@ fn drawing(p: &Project, design: &Value) -> Result<String, String> {
         // Alpha now travels with the ink, not with the per-glyph light curve.
         rain.color = "#ffffff".into();
     }
-    let mut svg = bgsvg::svg::build_svg(w, h, &scene);
+    let mut svg = wallpaper_studio_svg::svg::build_svg(w, h, &scene);
     if let Some(rig) = rig {
         if spin {
             // The forced RPM must not claim motion in the aria-label or title.
@@ -281,7 +282,10 @@ fn drawing(p: &Project, design: &Value) -> Result<String, String> {
             }
         }
         if beat {
-            let old = format!("--beat:{}ms", bgsvg::geom::fmt(60000. / rig.bpm as f64));
+            let old = format!(
+                "--beat:{}ms",
+                wallpaper_studio_svg::geom::fmt(60000. / rig.bpm as f64)
+            );
             svg = svg.replace(
                 &old,
                 &format!("--beat:calc(60000ms / round(var(--bpm,{}), 1))", rig.bpm),
@@ -296,8 +300,8 @@ fn drawing(p: &Project, design: &Value) -> Result<String, String> {
         if diagonal > 8 * w.min(h) {
             return Err("Reactive Matrix angle requires an aspect ratio narrower than 8:1".into());
         }
-        let lat = bgsvg::geom::Lattice::new(w, h);
-        let moving = bgsvg::blueprint::matrix::pat_matrix(
+        let lat = wallpaper_studio_svg::geom::Lattice::new(w, h);
+        let moving = wallpaper_studio_svg::blueprint::matrix::pat_matrix(
             diagonal,
             diagonal,
             &lat,

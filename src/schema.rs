@@ -8,7 +8,7 @@
 //! followable colour is not following. `visible` evaluates these conditions
 //! against a supplied selector, independently of any editor form.
 
-use bgsvg::mood::{MOODS, Mood};
+use wallpaper_studio_svg::mood::{MOODS, Mood};
 
 pub enum Field {
     Number {
@@ -365,19 +365,37 @@ pub static FIELDS: &[Field] = &[
 /// disagree.
 #[cfg(test)]
 const ENUM_PROTO_NAMES: &[(&str, &str)] = &[
-    ("background.trihex.motion", ".svg_builder.Trihex.Motion"),
-    ("background.trihex.image", ".svg_builder.Trihex.Image"),
-    ("background.summit.snow", ".svg_builder.Snow"),
-    ("background.treeline.snow", ".svg_builder.Snow"),
-    ("background.halfpipe.snow", ".svg_builder.Snow"),
-    ("icon.hexatri.motion", ".svg_builder.Hexatri.Motion"),
-    ("icon.punk.rider.gear", ".svg_builder.Rider.Gear"),
-    ("icon.punk.rider.motion", ".svg_builder.Rider.Motion"),
-    ("icon.park.rider.gear", ".svg_builder.Rider.Gear"),
-    ("icon.park.rider.motion", ".svg_builder.Rider.Motion"),
-    ("icon.local.rider.gear", ".svg_builder.Rider.Gear"),
-    ("icon.local.rider.motion", ".svg_builder.Rider.Motion"),
-    ("icon.punk.eyes", ".svg_builder.Punk.Eyes"),
+    (
+        "background.trihex.motion",
+        ".wallpaper.studio.svg.Trihex.Motion",
+    ),
+    (
+        "background.trihex.image",
+        ".wallpaper.studio.svg.Trihex.Image",
+    ),
+    ("background.summit.snow", ".wallpaper.studio.svg.Snow"),
+    ("background.treeline.snow", ".wallpaper.studio.svg.Snow"),
+    ("background.halfpipe.snow", ".wallpaper.studio.svg.Snow"),
+    (
+        "icon.hexatri.motion",
+        ".wallpaper.studio.svg.Hexatri.Motion",
+    ),
+    ("icon.punk.rider.gear", ".wallpaper.studio.svg.Rider.Gear"),
+    (
+        "icon.punk.rider.motion",
+        ".wallpaper.studio.svg.Rider.Motion",
+    ),
+    ("icon.park.rider.gear", ".wallpaper.studio.svg.Rider.Gear"),
+    (
+        "icon.park.rider.motion",
+        ".wallpaper.studio.svg.Rider.Motion",
+    ),
+    ("icon.local.rider.gear", ".wallpaper.studio.svg.Rider.Gear"),
+    (
+        "icon.local.rider.motion",
+        ".wallpaper.studio.svg.Rider.Motion",
+    ),
+    ("icon.punk.eyes", ".wallpaper.studio.svg.Punk.Eyes"),
 ];
 
 #[cfg(test)]
@@ -426,8 +444,8 @@ mod tests {
 
     /// Every enum in the locked renderer's own descriptor, fully qualified.
     fn found() -> Enums {
-        let set = FileDescriptorSet::decode(bgsvg::params::DESCRIPTOR)
-            .expect("bgsvg::params::DESCRIPTOR is a FileDescriptorSet");
+        let set = FileDescriptorSet::decode(wallpaper_studio_svg::params::DESCRIPTOR)
+            .expect("wallpaper_studio_svg::params::DESCRIPTOR is a FileDescriptorSet");
         let mut out = Enums::new();
         for file in &set.file {
             let pkg = file.package();
@@ -497,8 +515,8 @@ mod tests {
     /// `optional` field also sets `oneof_index`, but into a one-member synthetic
     /// oneof, so it is a leaf, not a choice.
     fn descriptor_paths() -> Paths {
-        let set = FileDescriptorSet::decode(bgsvg::params::DESCRIPTOR)
-            .expect("bgsvg::params::DESCRIPTOR is a FileDescriptorSet");
+        let set = FileDescriptorSet::decode(wallpaper_studio_svg::params::DESCRIPTOR)
+            .expect("wallpaper_studio_svg::params::DESCRIPTOR is a FileDescriptorSet");
         let mut messages = BTreeMap::new();
         for file in &set.file {
             collect(
@@ -548,8 +566,8 @@ mod tests {
             }
         }
         let root = messages
-            .get(".svg_builder.Parameters")
-            .expect("the descriptor has .svg_builder.Parameters");
+            .get(".wallpaper.studio.svg.Parameters")
+            .expect("the descriptor has .wallpaper.studio.svg.Parameters");
         let mut out = Paths::default();
         visit("", root, &messages, &mut out);
         out

@@ -1,8 +1,8 @@
 //! Patch Bay form data and the editor's one-shot simulation. Only cables are saved.
-use bgsvg::color::{hex_rgba, mix};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use wallpaper_studio_svg::color::{hex_rgba, mix};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

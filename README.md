@@ -1,6 +1,6 @@
-# bgsvg studio
+# wallpaper.studio
 
-A browser editor for `bgsvg` configs. Inputs edit a JSON config and the
+A browser editor for `wallpaper-studio-svg` configs. Inputs edit a JSON config and the
 rendered SVG updates live -- no more reading `parameters.proto` by hand and
 running a binary to see what a change did.
 
@@ -52,9 +52,9 @@ cargo run
 ```
 
 `nix develop` provides the toolchain: **cargo** and **rustc**, **clippy** and
-**rustfmt**, and the **protoc** that `bgsvg`'s build script shells out to.
+**rustfmt**, and the **protoc** that `wallpaper-studio-svg`'s build script shells out to.
 Everything else -- `cargo run`, `cargo test`, `cargo clippy` -- runs inside
-that shell. Every path links the same `bgsvg` revision, the one `Cargo.lock`
+that shell. Every path links the same `wallpaper-studio-svg` revision, the one `Cargo.lock`
 names, so none of them can render through a different module.
 
 **Save draft in this browser** replaces one local draft for this browser profile
@@ -119,7 +119,7 @@ editor starts with defaults. The theme is stored separately in a cookie.
 
 - **Export Design SVG** writes the ordinary, possibly animated `.svg` without mappings.
 - **Export Reactive SVG** writes a single `.reactive.svg`. In a modern browser it
-  shows the Design. In `wl-svg-bg --reactive /path/to/file.reactive.svg` the player
+  shows the Design. In `wallpaper-play --reactive /path/to/file.reactive.svg` the player
   supplies live CSS properties. Neither export includes preview readings or requires
   the editor to stay open. Choose the file again after exporting a new version.
 
@@ -127,7 +127,7 @@ Both actions write to `$XDG_DOWNLOAD_DIR` or `$HOME/Downloads`, never over an
 existing file. The editor reports the path, or explains why nothing was saved.
 
 The interchange format is SVG with one `<metadata>` block containing
-`<bindings xmlns="urn:wl-svg-bg:bindings:1">`. Each mapping names a custom property
+`<bindings xmlns="urn:wallpaper-play:bindings:1">`. Each mapping names a custom property
 and source. `range` uses `min`/`max`, `color` and numeric `threshold` use `stop`
 positions in percent. Network and temperature inputs need `low`/`high`. Battery
 `override` values are keyed by power state. All properties have Design fallbacks.
@@ -146,7 +146,7 @@ browser with CSS `round()`, `abs()` and `@scope` support.
 
 ## The renderer and bindings
 
-The only wallpaper dependency is `bgsvg` from `wallpaper.studio.svg`.
+The only wallpaper dependency is `wallpaper-studio-svg` from `wallpaper.studio.svg`.
 To upgrade, change its `rev` in `Cargo.toml`, run `cargo check` to refresh
 `Cargo.lock`, then update `cargoLock.outputHashes` in `flake.nix`.
 

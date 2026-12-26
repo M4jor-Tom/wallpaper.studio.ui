@@ -3,10 +3,10 @@
 use crate::mapping::{Cable, Mapping, Samples, Stop};
 use crate::path;
 use crate::schema::{self, FIELDS, Field};
-use bgsvg::color::{hex_rgb, hex_rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use wallpaper_studio_svg::color::{hex_rgb, hex_rgba};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,8 +152,8 @@ pub fn resolve(project: &Project, samples: &Samples) -> Result<Resolved, String>
         return Err(format!("unsupported project version {}", project.version));
     }
     validate_size(project.size)?;
-    let (params, _) =
-        bgsvg::load(&project.design.to_string()).map_err(|e| format!("Design: {e}"))?;
+    let (params, _) = wallpaper_studio_svg::load(&project.design.to_string())
+        .map_err(|e| format!("Design: {e}"))?;
     // Use the generator's canonical values for numeric enums and quoted numbers.
     let design = serde_json::to_value(params).map_err(|e| e.to_string())?;
     let selectors = selectors(&project.design);
@@ -179,7 +179,7 @@ pub fn resolve(project: &Project, samples: &Samples) -> Result<Resolved, String>
         cables.insert(path.clone(), result);
     }
     if scene != project.design {
-        bgsvg::load(&scene.to_string()).map_err(|e| e.to_string())?;
+        wallpaper_studio_svg::load(&scene.to_string()).map_err(|e| e.to_string())?;
     }
     Ok(Resolved { scene, cables })
 }
@@ -275,7 +275,10 @@ mod tests {
         };
         let r = resolve(&p, &s).unwrap();
         assert_eq!(r.scene["overlay"]["matrix"]["color"], "#808000");
-        assert_eq!(bgsvg::color::mix("#ff0000", "#00ff00", 0.5), "#808000");
+        assert_eq!(
+            wallpaper_studio_svg::color::mix("#ff0000", "#00ff00", 0.5),
+            "#808000"
+        );
     }
 
     #[test]
@@ -522,7 +525,8 @@ mod tests {
                 for value in values {
                     let mut design = json!({});
                     path::set(&mut design, field.path(), value.clone());
-                    let svg = bgsvg::render_to_string(&design.to_string(), 320, 240).unwrap();
+                    let svg = wallpaper_studio_svg::render_to_string(&design.to_string(), 320, 240)
+                        .unwrap();
                     assert_eq!(
                         crate::effects::useful(
                             &bpm,
