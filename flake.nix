@@ -184,7 +184,6 @@
             pkgs.rustfmt
             pkgs.protobuf
             # What `make verify` and the hooks call.
-            pkgs.gnumake
             pkgs.cargo-mutants
             pkgs.jq
             pkgs.nodejs
@@ -196,6 +195,9 @@
           PROTOC = "${pkgs.protobuf}/bin/protoc";
           # Don't point Git at a missing hook when entering from another repo.
           shellHook = ''
+            # .githooks/pre-commit re-enters this shell unless it is already in it,
+            # which it tells from here: enter from the root of this checkout.
+            export HARNESS_DEV_SHELL=$(pwd -P)
             if [ -x .githooks/pre-commit ]; then
               git config core.hooksPath .githooks || true
             fi
