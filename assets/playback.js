@@ -34,11 +34,11 @@ window.updateWallpaper = (() => {
   }
 
   return function updateWallpaper(svgText) {
-    if (svgText === lastFrame) return true;
+    if (svgText === lastFrame) return;
     const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
     const next = doc.documentElement;
     if (next.localName !== 'svg' || next.namespaceURI !== 'http://www.w3.org/2000/svg' ||
-        doc.querySelector('parsererror')) return false;
+        doc.querySelector('parsererror')) return;
     const stage = document.getElementById('stage'), root = stage.firstElementChild;
     if (!sameShape(root, next)) {
       stage.replaceChildren(document.importNode(next, true));
@@ -63,6 +63,5 @@ window.updateWallpaper = (() => {
       }
     }
     lastFrame = svgText;
-    return true;
   };
 })();

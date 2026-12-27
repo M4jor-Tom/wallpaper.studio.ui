@@ -94,7 +94,7 @@ impl Cable {
         }
     }
 
-    /// The target schema has already checked output types, colors and stop order.
+    /// `simulation` checked finite readings; the target schema checked outputs and stop order.
     pub(crate) fn preview(
         &self,
         samples: &Samples,
@@ -111,9 +111,6 @@ impl Cable {
         let Some(x) = samples.reading(self.source) else {
             return Ok(None);
         };
-        if !x.is_finite() {
-            return Err("expected a finite reading".into());
-        }
         let value = match &self.map {
             Mapping::Range { out } => {
                 let n = interpolate(x, bounds, *out);

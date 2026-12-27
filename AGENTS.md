@@ -39,8 +39,8 @@ in and the generator linked as a library.
   expects. Call it after an edit when your harness has no hook for that.
 - Every tool comes from the flake's dev shell: run the commands below as
   `nix develop --command make verify`, and one test as
-  `nix develop --command cargo test <name>`. `tests/*.py` are manual
-  Playwright fixtures that no gate runs.
+  `nix develop --command cargo test <name>`. On Linux, `make verify` includes
+  `make browser` (Playwright with headless Chromium).
 
 <!-- bootstrap:begin (managed block: rerun /bootstrap to update) -->
 ## Commands

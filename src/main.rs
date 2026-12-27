@@ -16,6 +16,7 @@ use cfg::Form;
 use mapping::{BatteryState, Samples, Source};
 use page::{Page, Preview, RouteGroup, RouteTarget, controls, source_display};
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -44,9 +45,7 @@ impl Reply {
             status,
             headers: vec![
                 ("Content-Type", content_type.to_string()),
-                // A live server can say this from the first response, so the
-                // entry the ?<store-name> query key used to defeat is never
-                // created.
+                // Prevent new cache entries. The store-name query bypasses older ones.
                 ("Cache-Control", "no-store".to_string()),
             ],
             body,
@@ -191,9 +190,10 @@ fn reading(n: Option<f64>, unit: &str) -> String {
 }
 
 fn patch_preview(form: &Form, fragment: &mut Preview) -> Result<String, String> {
-    let project = project::from_form(form)?;
-    let [w, h] = project.size;
-    let samples = simulation(form)?;
+    let cables = project::cables(form)?;
+    let simulation = simulation(form);
+    let unavailable = Samples::default();
+    let samples = simulation.as_ref().unwrap_or(&unavailable);
     for &source in page::SOURCES {
         let (id, label, unit) = source_display(source);
         let mut text = reading(samples.reading(source), unit);
@@ -215,15 +215,37 @@ fn patch_preview(form: &Form, fragment: &mut Preview) -> Result<String, String> 
             },
         );
     }
-    let r = bindings::resolve(&project, &samples)?;
-    for (path, result) in r.cables {
-        let (key, _, _) = source_display(project.cables[&path].source);
-        let value = match result.reason {
+    // Build the chart from the posted cables, even if this very edit breaks the preview.
+    for (path, cable) in &cables {
+        let (key, _, _) = source_display(cable.source);
+        fragment
+            .connections
+            .get_mut(key)
+            .expect("every sampled source has a row")
+            .targets
+            .push(RouteTarget {
+                path: path.clone(),
+                value: "preview failed".into(),
+                inactive: false,
+            });
+    }
+    let project = project::with_cables(form, cables)?;
+    let [w, h] = project.size;
+    let r = bindings::resolve(&project, &simulation?)?;
+    for target in fragment
+        .connections
+        .values_mut()
+        .flat_map(|group| &mut group.targets)
+    {
+        let path = &target.path;
+        let result = &r.cables[path];
+        target.inactive = matches!(result.reason, Some(Fallback::Inactive | Fallback::NoEffect));
+        target.value = match result.reason {
             Some(Fallback::Inactive) => "inactive branch · Design".into(),
             Some(Fallback::Unavailable) => "unavailable · Design".into(),
             Some(Fallback::NoEffect) => "inactive · no effect in this scene".into(),
             None => {
-                let v = result.mapped.expect("a resolved mapping");
+                let v = result.mapped.as_ref().expect("a resolved mapping");
                 let unit = if path.ends_with(".spin_rpm") {
                     " RPM"
                 } else if path.ends_with(".bpm") {
@@ -241,16 +263,6 @@ fn patch_preview(form: &Form, fragment: &mut Preview) -> Result<String, String> 
                 )
             }
         };
-        fragment
-            .connections
-            .get_mut(key)
-            .expect("every sampled source has a row")
-            .targets
-            .push(RouteTarget {
-                path,
-                value,
-                inactive: matches!(result.reason, Some(Fallback::Inactive | Fallback::NoEffect)),
-            });
     }
     wallpaper_studio_svg::render_to_string(&r.scene.to_string(), w, h).map_err(|e| e.to_string())
 }
@@ -261,7 +273,6 @@ fn preview(form: &Form) -> Reply {
         svg: String::new(),
         error: String::new(),
         connections: Default::default(),
-        patch,
     };
     match if patch {
         patch_preview(form, &mut fragment)
@@ -271,12 +282,7 @@ fn preview(form: &Form) -> Reply {
         Ok(svg) => fragment.svg = svg,
         Err(e) => fragment.error = e,
     }
-    let reply = Reply::html(fragment.render().expect("preview renders"));
-    if fragment.error.is_empty() {
-        reply
-    } else {
-        reply.with("HX-Reswap", "none")
-    }
+    Reply::html(fragment.render().expect("preview renders"))
 }
 
 /// Where a download goes: `$XDG_DOWNLOAD_DIR`, else `$HOME/Downloads`.
@@ -293,7 +299,9 @@ fn downloads_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf>
 fn save(dir: &Path, name: &str, svg: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let (stem, suffix) = name.split_once('.').expect("generated SVG filename");
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    let mut file = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o666))
+        .tempfile_in(dir)?;
     file.write_all(svg.as_bytes())?;
     let (mut path, mut n) = (dir.join(name), 1);
     loop {
@@ -407,14 +415,10 @@ fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Reply 
         (Method::Post, "/preview") => preview(&cfg::parse(body)),
         (Method::Post, "/theme") => {
             let form = cfg::parse(body);
-            // the button names the theme it produces, so this is normally a
-            // direct read, not a guess at the opposite of the current one;
-            // the flip is only a fallback for a POST from anywhere else
             let next = match cfg::get(&form, "theme") {
                 Some("light") => "light",
                 Some("dark") => "dark",
-                _ if theme_of(cookie) == "dark" => "light",
-                _ => "dark",
+                _ => return Reply::new(400, "text/plain", "invalid theme".into()),
             };
             page(Some(&form), next, String::new()).with(
                 "Set-Cookie",
@@ -437,12 +441,22 @@ fn route(method: &Method, url: &str, body: &str, cookie: Option<&str>) -> Reply 
     }
 }
 
+fn parse_port(args: &[std::ffi::OsString]) -> std::io::Result<u16> {
+    match args {
+        [] => Some(5173),
+        [flag, port] if flag == "--port" => port.to_str().and_then(|s| s.parse().ok()),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "usage: wallpaper-studio-ui [--port 0-65535]",
+        )
+    })
+}
+
 fn main() -> std::io::Result<()> {
-    let port = std::env::args()
-        .skip_while(|a| a != "--port")
-        .nth(1)
-        .and_then(|p| p.parse::<u16>().ok())
-        .unwrap_or(5173);
+    let port = parse_port(&std::env::args_os().skip(1).collect::<Vec<_>>())?;
     let server = Server::http(("127.0.0.1", port))
         .unwrap_or_else(|e| panic!("wallpaper-studio-ui: cannot listen on 127.0.0.1:{port}: {e}"));
     let host = server.server_addr().to_string();
@@ -462,19 +476,23 @@ fn handle(request: &mut Request, host: &str) -> Reply {
         values.next().is_none().then_some(value)
     };
     let forbidden = || Reply::new(403, "text/plain", "request refused".into());
-    // A browser omits the default HTTP port. Compare only to the bound
-    // listener (with or without that exact suffix), never a client-supplied origin.
-    let matches_listener =
-        |authority: &str| authority == host || host.strip_suffix(":80") == Some(authority);
-    if !header("Host").is_some_and(matches_listener) {
+    // Accept only loopback names on the bound port. A browser omits :80.
+    let Some(authority) = header("Host") else {
         return forbidden();
-    }
+    };
+    let local = host.replace("127.0.0.1", "localhost");
+    let matches = |listener: &str, value: &str| {
+        listener == value || listener.strip_suffix(":80") == Some(value)
+    };
+    let Some(listener) = [host, &local].into_iter().find(|h| matches(h, authority)) else {
+        return forbidden();
+    };
     let cookie = header("Cookie").map(str::to_owned);
     let mut body = String::new();
     if request.method() == &Method::Post {
         if !header("Origin")
             .and_then(|o| o.strip_prefix("http://"))
-            .is_some_and(matches_listener)
+            .is_some_and(|origin| matches(listener, origin))
         {
             return forbidden();
         }
@@ -538,17 +556,56 @@ mod tests {
     }
 
     #[test]
+    fn port_defaults_only_when_omitted() {
+        let port = |args: &[&str]| parse_port(&args.iter().map(Into::into).collect::<Vec<_>>());
+        assert_eq!(port(&[]).unwrap(), 5173);
+        for n in [0, 5174, 65535] {
+            assert_eq!(port(&["--port", &n.to_string()]).unwrap(), n);
+        }
+        for args in [
+            vec!["--port"],
+            vec!["--port", "abc"],
+            vec!["--port", "65536"],
+            vec!["--other", "123"],
+        ] {
+            assert!(port(&args).is_err());
+        }
+    }
+
+    #[test]
     fn save_requests_require_the_session_host_origin_and_token() {
         let token = format!("token={}", TOKEN.as_str()).leak();
         for (listener, host, origin) in [
             ("127.0.0.1:5173", "127.0.0.1:5173", "http://127.0.0.1:5173"),
             ("127.0.0.1:80", "127.0.0.1", "http://127.0.0.1"),
+            ("127.0.0.1:5173", "localhost:5173", "http://localhost:5173"),
+            ("127.0.0.1:80", "localhost", "http://localhost"),
+            ("127.0.0.1:80", "localhost:80", "http://localhost:80"),
+            ("127.0.0.1:80", "127.0.0.1:80", "http://127.0.0.1"),
+            ("127.0.0.1:80", "127.0.0.1", "http://127.0.0.1:80"),
+            ("127.0.0.1:80", "localhost:80", "http://localhost"),
+            ("127.0.0.1:80", "localhost", "http://localhost:80"),
         ] {
             for (h, o, body, status) in [
                 (host, origin, &*token, 200),
                 ("other.invalid", origin, token, 403),
                 (host, "http://other.invalid", token, 403),
                 (host, "http://127.0.0.1:8080", token, 403),
+                (host, "http://localhost:8080", token, 403),
+                (host, "http://localhost:80:80", token, 403),
+                ("localhost:80:80", origin, token, 403),
+                ("localhost:5173:80", "http://localhost:5173:80", token, 403),
+                ("localhost:5173", "http://localhost:5173:80", token, 403),
+                ("localhost:8080", "http://localhost:8080", token, 403),
+                ("localhost:5173", "http://127.0.0.1:5173", token, 403),
+                ("127.0.0.1:5173", "http://localhost:5173", token, 403),
+                (
+                    "localhost.evil:5173",
+                    "http://localhost.evil:5173",
+                    token,
+                    403,
+                ),
+                ("localhost", "http://127.0.0.1", token, 403),
                 ("127.0.0.1:8080", origin, token, 403),
                 (host, "", token, 403),
                 (host, origin, "", 403),
@@ -569,6 +626,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn get_requires_a_loopback_host_on_the_bound_port() {
+        let get = |host: &str| {
+            let request = tiny_http::TestRequest::new()
+                .with_path("/styles.css")
+                .with_header(Header::from_bytes("Host", host).unwrap());
+            handle(&mut request.into(), "127.0.0.1:5173").status
+        };
+        assert_eq!(get("localhost:5173"), 200);
+        assert_eq!(get("127.0.0.1:5173"), 200);
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "127.0.0.1:80",
+            "localhost:5174",
+            "other:5173",
+        ] {
+            assert_eq!(get(host), 403, "{host}");
+        }
+        assert_eq!(
+            handle(&mut tiny_http::TestRequest::new().into(), "127.0.0.1:5173").status,
+            403
+        );
+    }
+
+    #[test]
+    fn localhost_does_not_bypass_unique_headers_or_body_limit() {
+        let token = format!("token={}", TOKEN.as_str()).leak();
+        let request = || {
+            tiny_http::TestRequest::new()
+                .with_method(Method::Post)
+                .with_path("/draft")
+                .with_header(Header::from_bytes("Host", "localhost:5173").unwrap())
+                .with_header(Header::from_bytes("Origin", "http://localhost:5173").unwrap())
+        };
+        for (name, value) in [
+            ("Host", "localhost:5173"),
+            ("Origin", "http://localhost:5173"),
+        ] {
+            let r = request()
+                .with_header(Header::from_bytes(name, value).unwrap())
+                .with_body(token);
+            assert_eq!(handle(&mut r.into(), "127.0.0.1:5173").status, 403);
+        }
+        let oversized =
+            format!("{token}&{}", "x".repeat(3 * project::MAX_BYTES + 64 * 1024)).leak();
+        assert_eq!(
+            handle(&mut request().with_body(oversized).into(), "127.0.0.1:5173").status,
+            400
+        );
     }
 
     #[test]
@@ -752,7 +861,9 @@ mod tests {
         let patch = PATCH.replace("cpu", "daylight");
         let body = format!("{PATCH_DESIGN}&{patch}");
         assert!(post("/preview", &body).body.contains("Daylight · 50%"));
-        assert!(simulation(&cfg::parse("sim-daylight=101")).is_err());
+        for value in ["101", "NaN", "inf"] {
+            assert!(simulation(&cfg::parse(&format!("sim-daylight={value}"))).is_err());
+        }
         assert_eq!(
             simulation(&cfg::parse("sim-daylight=")).unwrap().daylight,
             None
@@ -778,6 +889,28 @@ mod tests {
                 .body
                 .contains(&render(&cfg::parse(PATCH_DESIGN)).unwrap())
         );
+    }
+
+    #[test]
+    fn failed_patch_preview_keeps_the_posted_routes_editable() {
+        let body = r#"view=patch&sim-cpu=50&cables={"background.trihex.motion":{"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":"CLOSEOPEN"}]}},"seed":{"source":"ram","map":{"kind":"range","out":[0,3]}}}"#;
+        for (extra, error) in [
+            ("", "CLOSEOPEN"),
+            ("&sim-ram=101", "outside source range"),
+            ("&res-custom=1x65", "64:1"),
+        ] {
+            let reply = post("/preview", &format!("{body}{extra}"));
+            assert!(reply.body.trim_start().starts_with("<!--preview-status-->"));
+            assert!(reply.body.contains(error), "{error}");
+            for path in ["background.trihex.motion", "seed"] {
+                assert!(
+                    reply
+                        .body
+                        .contains(&format!(r#"id="route-{path}" data-route="{path}">"#)),
+                    "{path}: {error}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -862,7 +995,6 @@ mod tests {
             r.body
                 .contains("id=\"error\" role=\"alert\" hx-swap-oob=\"true\" hidden")
         );
-        assert!(!r.headers.iter().any(|(k, _)| *k == "HX-Reswap"));
     }
 
     #[test]
@@ -872,12 +1004,6 @@ mod tests {
         let body = DEFAULTS.replace("motion=STATIC", "motion=CLOSEOPEN");
         let r = post("/preview", &body);
         assert_eq!(r.status, 200);
-        assert!(
-            r.headers
-                .iter()
-                .any(|(k, v)| *k == "HX-Reswap" && v == "none"),
-            "without this htmx swaps the empty body in and #stage goes blank"
-        );
         assert!(!r.body.contains("<svg"), "nothing may replace the render");
         assert!(
             r.body.contains("CLOSEOPEN"),
@@ -892,11 +1018,6 @@ mod tests {
         // 31 is one over the renderer's limit and reachable by typing
         let body = DEFAULTS.replace("icon=hexatri", "icon=punk") + "&icon.punk.rider.spin_rpm=31";
         let r = post("/preview", &body);
-        assert!(
-            r.headers
-                .iter()
-                .any(|(k, v)| *k == "HX-Reswap" && v == "none")
-        );
         assert!(!r.body.contains("<svg"), "nothing may replace the render");
         assert!(r.body.contains("icon.punk.rider.spin_rpm"), "{}", r.body);
     }
@@ -905,11 +1026,6 @@ mod tests {
     fn a_bad_resolution_reaches_the_same_banner() {
         let body = DEFAULTS.replace("res-custom=", "res-custom=1920x0");
         let r = post("/preview", &body);
-        assert!(
-            r.headers
-                .iter()
-                .any(|(k, v)| *k == "HX-Reswap" && v == "none")
-        );
         assert!(!r.body.contains(" hidden"));
     }
 
@@ -941,6 +1057,15 @@ mod tests {
             !r.headers.iter().any(|(k, _)| *k == "Set-Cookie"),
             "Enter is not a theme press"
         );
+    }
+
+    #[test]
+    fn malformed_theme_posts_do_not_set_a_cookie() {
+        for body in ["", "theme=unknown"] {
+            let reply = post("/theme", body);
+            assert_eq!(reply.status, 400);
+            assert!(!reply.headers.iter().any(|(k, _)| *k == "Set-Cookie"));
+        }
     }
 
     #[test]
@@ -1080,6 +1205,18 @@ mod tests {
         assert!(names(&dir).is_empty(), "nothing written");
         assert!(r.body.contains("CLOSEOPEN"), "the reason is on the page");
         assert!(!r.body.contains("Saved to"));
+    }
+
+    #[test]
+    fn exports_use_the_same_umask_as_an_ordinary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ordinary = dir.path().join("ordinary");
+        std::fs::write(&ordinary, "").unwrap();
+        let exported = save(dir.path(), "a.svg", "<svg/>").unwrap();
+        assert_eq!(
+            std::fs::metadata(exported).unwrap().permissions(),
+            std::fs::metadata(ordinary).unwrap().permissions()
+        );
     }
 
     #[test]

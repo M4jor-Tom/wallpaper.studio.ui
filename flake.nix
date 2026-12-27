@@ -191,7 +191,17 @@
             pkgs.actionlint
             pkgs.check-jsonschema
             pkgs.typos
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+            (pkgs.python3.withPackages (ps: [ ps.playwright ]))
           ];
+          PLAYWRIGHT_BROWSERS_PATH = if pkgs.stdenv.hostPlatform.isLinux then
+            pkgs.playwright-driver.selectBrowsers {
+              withChromium = false; # Only the headless shell is needed.
+              withFirefox = false;
+              withWebkit = false;
+              withFfmpeg = false;
+            }
+          else null;
           PROTOC = "${pkgs.protobuf}/bin/protoc";
           # Don't point Git at a missing hook when entering from another repo.
           shellHook = ''

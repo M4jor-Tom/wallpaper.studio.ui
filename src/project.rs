@@ -1,20 +1,29 @@
 //! Private browser drafts and explicit import of legacy v1 projects.
 use crate::bindings::{self, Project};
 use crate::cfg::{self, Form};
-use crate::mapping::Samples;
+use crate::mapping::{Cable, Samples};
 use crate::schema::{FIELDS, Field};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 pub const MAX_BYTES: usize = 1 << 20;
 
+pub fn cables(form: &Form) -> Result<BTreeMap<String, Cable>, String> {
+    serde_json::from_str(cfg::get(form, "cables").unwrap_or("{}"))
+        .map_err(|e| format!("Cables: {e}"))
+}
+
 pub fn from_form(form: &Form) -> Result<Project, String> {
+    with_cables(form, cables(form)?)
+}
+
+pub fn with_cables(form: &Form, cables: BTreeMap<String, Cable>) -> Result<Project, String> {
     let (w, h) = crate::resolve(form)?;
     Ok(Project {
         version: 1,
         design: cfg::build(form)?,
         size: [w, h],
-        cables: serde_json::from_str(cfg::get(form, "cables").unwrap_or("{}"))
-            .map_err(|e| format!("Cables: {e}"))?,
+        cables,
     })
 }
 
@@ -111,11 +120,6 @@ fn editor_form(p: &Project) -> serde_json::Result<Form> {
         "cables".into(),
         serde_json::to_string(&p.cables).expect("validated cables"),
     ));
-    form.extend(
-        wallpaper_studio_svg::mood::Mood::ALL
-            .iter()
-            .map(|m| ("mood".into(), m.as_str().into())),
-    );
     Ok(form)
 }
 

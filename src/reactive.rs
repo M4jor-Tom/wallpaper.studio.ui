@@ -21,10 +21,18 @@ pub fn render(p: &Project) -> Result<String, String> {
         String::from(r#"<metadata><bindings xmlns="urn:wallpaper-play:bindings:1">"#);
     let mut drawings = vec![(p.design.clone(), String::from("1"))];
     for (i, (key, cable)) in p.cables.iter().enumerate() {
-        if checked.cables[key].reason != Some(Fallback::Unavailable) {
-            return Err(format!(
-                "{key}: inactive route; reactivate the target in Design. You can then disconnect it in Patch Bay and restore your Design"
-            ));
+        match checked.cables[key].reason {
+            Some(Fallback::Inactive) => {
+                return Err(format!(
+                    "{key}: inactive branch; reselect the target in Design before exporting or disconnecting it"
+                ));
+            }
+            Some(Fallback::NoEffect) => {
+                return Err(format!(
+                    "{key}: this route has no effect. Enable a feature that uses it in Design or through a Patch Bay mapping"
+                ));
+            }
+            _ => {}
         }
         let name = match key.as_str() {
             "zine.spot" => "--spot",
@@ -232,9 +240,6 @@ fn drawing(p: &Project, design: &Value) -> Result<String, String> {
         .map_err(|e| format!("Invalid reactive combination: {e}"))?;
     let has = |key: &str| p.cables.contains_key(key);
     if has("zine.spot") {
-        if !scene.uses(wallpaper_studio_svg::mood::Mood::Zine) {
-            return Err("zine.spot requires a Zine background or icon".into());
-        }
         scene.spot = format!("var(--spot,{})", scene.spot);
     }
     if let Glyph::Park(park) = &mut scene.glyph
@@ -292,10 +297,11 @@ fn drawing(p: &Project, design: &Value) -> Result<String, String> {
             );
         }
     }
-    if has("overlay.matrix.angle") {
+    if let Some(rain) = &scene.overlay
+        && has("overlay.matrix.angle")
+    {
         // At rest use the exact Design drawing. Live rotation needs enough
         // rain to cover the diagonal at every angle, with glyphs kept upright.
-        let rain = scene.overlay.as_ref().ok_or("Angle requires Matrix")?;
         let diagonal = (w as f64).hypot(h as f64).ceil() as u32;
         if diagonal > 8 * w.min(h) {
             return Err("Reactive Matrix angle requires an aspect ratio narrower than 8:1".into());
@@ -328,6 +334,19 @@ fn drawing(p: &Project, design: &Value) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::{cfg, project};
+
+    #[test]
+    fn export_distinguishes_an_ineffective_route_from_an_inactive_branch() {
+        let cable = r#"cables={"icon.punk.rider.bpm":{"source":"cpu","map":{"kind":"range","out":[80,120]}}}"#;
+        for (icon, reason) in [("punk", "no effect"), ("ship", "inactive")] {
+            let draft = project::from_form(&cfg::parse(&format!("icon={icon}&{cable}"))).unwrap();
+            let error = render(&draft).unwrap_err();
+            assert!(
+                error.contains("icon.punk.rider.bpm") && error.contains(reason),
+                "{error}"
+            );
+        }
+    }
 
     #[test]
     fn threshold_percentages_must_preserve_the_preview_boundary() {

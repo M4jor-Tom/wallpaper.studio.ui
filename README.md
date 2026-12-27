@@ -30,7 +30,9 @@ the two can run side by side. If something already holds the port -- a second
 editor, usually -- the app says so and stops rather than opening a window onto
 it. For your own browser, another port, or a server with no window at all,
 `nix build .#server` gives you the binary; it takes `--port N`, and 5173 is
-what it picks without one.
+what it picks without one. Use `--port 0` to let the OS choose a free port.
+The server binds only to `127.0.0.1`. Open `http://127.0.0.1:PORT/` or
+`http://localhost:PORT/`; POSTs must come from the same host and port.
 
 To work on the editor rather than just run it:
 
@@ -57,8 +59,8 @@ Everything else -- `cargo run`, `cargo test`, `cargo clippy` -- runs inside
 that shell. Every path links the same `wallpaper-studio-svg` revision, the one `Cargo.lock`
 names, so none of them can render through a different module.
 
-**Save draft in this browser** replaces one local draft for this browser profile
-and port. It holds the design, size and mappings, not readings or a session token.
+**Save draft in this browser** replaces one local draft for this browser profile,
+host and port. It holds the design, size and mappings, not readings or a session token.
 Clearing site data removes it. To recover an old version 1 `active.json`, use
 **Import legacy project** (up to 1 MiB), then save the draft if you want to keep it.
 Studio never looks for or writes that file. Import replaces the form, not the saved draft.
@@ -88,10 +90,11 @@ One page and one form. Every control's `name` is its dotted path into the
 config -- `seed`, `background.trihex.motion`, `overlay.matrix.color` -- so the form is
 the config, spelled the only way a browser can spell one. Editing a config or
 export field posts the whole form to `/preview`; the server rebuilds the JSON
-from those paths, renders it, and htmx swaps the SVG into the stage. A config
-the renderer refuses does not blank the stage: the reply carries the reason into
-the banner out of band and tells htmx to swap nothing, so the last good render
-stays up while you finish typing.
+from those paths and renders it. `patch.js` passes the SVG to `playback.js`,
+which updates matching nodes in place to preserve animation progress and
+replaces the drawing only if its structure changes. htmx swaps the banner and
+Patch Bay cells out of band. A rejected preview leaves the last good drawing
+in place and the routes available for editing.
 
 The dock opens on Blueprint. Switching mood tabs shows that mood's controls
 without posting a preview or changing the scene. You can keep a Blueprint
@@ -124,7 +127,8 @@ editor starts with defaults. The theme is stored separately in a cookie.
   the editor to stay open. Choose the file again after exporting a new version.
 
 Both actions write to `$XDG_DOWNLOAD_DIR` or `$HOME/Downloads`, never over an
-existing file. The editor reports the path, or explains why nothing was saved.
+existing file. New files respect your umask. The editor reports the path, or
+explains why nothing was saved.
 
 The interchange format is SVG with one `<metadata>` block containing
 `<bindings xmlns="urn:wallpaper-play:bindings:1">`. Each mapping names a custom property
@@ -160,10 +164,7 @@ nix build .#server # the same tests, sandboxed, from Cargo.lock alone
 
 `nix flake check` builds the server and runs its tests, including the field,
 enum and mood checks against the generator's protobuf descriptor.
-After `cargo build`, run `python3 tests/inactive-design.py` with Playwright
-and headless Chromium to exercise the editor and exports.
-
-For the animation regression fixture, run the three commands at the top of
-`tests/playback-inputs.py` from a checkout. The script fetches the editor’s
-`/playback.js` and six SVG previews from a temporary editor without saving a
-project. Serve the generated directory and open `/tests/playback.html`.
+On Linux, `nix develop --command make verify` also runs the Playwright checks
+in headless Chromium. Use `nix develop --command make browser` to build and
+run just those checks: editor interactions, imports, exports and animation
+continuity, including reduced motion.

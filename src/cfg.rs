@@ -1,10 +1,6 @@
 //! The posted form *is* the config. There is no model between them: every
 //! control's `name` is its dotted path, and this walks FIELDS in order turning
 //! those pairs into the JSON the renderer parses.
-//!
-//! Nothing here removes a key. `cfg.ts` needed `clearPath` because one mutable
-//! object outlived every edit; a config built fresh per request only ever has
-//! to decline to add.
 
 pub use crate::path::at_path;
 use crate::path::set;
@@ -150,8 +146,7 @@ mod tests {
 
     /// What the browser posts once every control has been rendered and none
     /// touched. Hidden controls are included, because `display: none` inputs are
-    /// still submitted. It is not the minimal `{}` the TypeScript built, but
-    /// the renderer produces byte-identical output for both -- every value here
+    /// still submitted. This renders byte-for-byte like `{}` -- every value here
     /// is a proto3 zero or the renderer's own default.
     fn defaults() -> Form {
         let mut f = form(&[

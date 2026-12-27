@@ -1,12 +1,7 @@
-"""After cargo build --locked: python3 tests/inactive-design.py [evidence-directory]
-Requires Python Playwright and its headless Chromium. No desktop or real IPC.
-"""
+"""Run with `nix develop --command make browser` on Linux."""
 import json
-import os
 import re
-import shutil
 import subprocess
-import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -34,7 +29,41 @@ def chart_route(page, path):
 
 def readings(page):
     page.get_by_text('Readings', exact=True).click()
-    expect(page.locator('#mode')).to_have_count(0)
+
+
+def check_failed_preview(page, url):
+    page.goto(url)
+    page.locator('label[for="patch-view"]').click()
+    add_output(page, 'CPU')
+    readings(page)
+    page.locator('#sim-cpu').fill('50')
+    path = 'background.trihex.motion'
+    connect(page, path)
+    chart_route(page, path).click()
+    page.get_by_label('Stop 2 value').select_option('CLOSEOPEN')
+    stage = page.locator('#stage')
+    before = stage.inner_html()
+    page.locator('#connect').click()
+    expect(page.locator('#error')).to_contain_text('CLOSEOPEN')
+    assert stage.inner_html() == before
+    chart_route(page, path).click(timeout=4000)
+    page.locator('#disconnect').click()
+    expect(page.locator('#error')).to_be_hidden()
+    expect(chart_route(page, path)).to_have_count(0)
+    print('Failed simulation retains the last render and allows disconnection')
+
+
+def check_import_retry(page, url, root):
+    page.goto(url)
+    upload = page.locator('#import-draft')
+    project = root / 'retry.json'
+    project.write_text('{')
+    for _ in range(2):
+        with page.expect_response(lambda r: r.url.endswith('/open'), timeout=4000):
+            upload.set_input_files(project)
+        expect(page.locator('#draft-status')).to_contain_text('Could not open')
+        expect(upload).to_have_value('', timeout=1000)
+    print('Rejected import permits selecting the same file again')
 
 
 def check_patch_targets(page, url):
@@ -67,6 +96,13 @@ def check_patch_targets(page, url):
     page.keyboard.press('Escape')
     inactive = page.locator('#routes').get_by_role('button', name=re.compile(re.escape(angle)))
     expect(inactive).to_contain_text('inactive branch')
+    expect(inactive).to_be_disabled()
+    page.locator('#res-custom').fill('1x65')
+    expect(page.locator('#error')).to_contain_text('64:1')
+    inactive.click()
+    expect(page.locator('#disconnect')).to_be_visible()
+    page.keyboard.press('Escape')
+    page.locator('#res-custom').fill('')
     expect(inactive).to_be_disabled()
     choose('design-view')
     choose('f-overlay-matrix')
@@ -206,8 +242,6 @@ def check_reactive(page, url, root):
     assert [s.get('at') for s in switch] == ['0', '50']
     ids = [e.get('id') for e in tree.iter() if e.get('id')]
     assert len(ids) == len(set(ids)) and not tree.findall('.//{http://www.w3.org/2000/svg}script')
-    if len(sys.argv) > 1:
-        shutil.copy(svg, sys.argv[1])
     page.goto(svg.as_uri())
     group = page.locator('svg > g')
     expect(group).to_have_count(2)
@@ -313,8 +347,6 @@ def check(page, url, root):
     connect(page, 'seed')
     submit(page.locator('#save-draft').click, '/draft')
     expect(page.locator('#draft-status')).to_have_text('Draft saved in this browser.')
-    active = root / 'config/wallpaper.studio.ui/active.json'
-    assert not active.exists()
     def saved():
         return json.loads(page.evaluate("localStorage.getItem('wallpaper.studio.draft.v1')"))
     project = saved()
@@ -349,7 +381,7 @@ def check(page, url, root):
     assert saved() == project
     assert not rpm.evaluate('el => el.checkValidity()'), 'active on a fresh Patch Bay page'
     print('Server refused active 31; saved Ship intact')
-    active.parent.mkdir()
+    active = root / 'active.json'
     legacy = {**project, 'design': {'icon': {'punk': {}}}}
     active.write_text(json.dumps(legacy))
     page.goto(url)
@@ -374,7 +406,7 @@ def check(page, url, root):
         upload.set_input_files(active)
     expect(page.locator('#f-icon-punk')).to_be_checked()
     assert saved() == project and json.loads(active.read_text()) == legacy
-    print('Browser draft restored, legacy file ignored until explicit import and left intact')
+    print('Browser draft restored, explicit import leaves the legacy file intact')
 
     path = 'icon.punk.chatter'
     stops = [{'at': i / 25000, 'value': True} for i in range(25000)]
@@ -393,21 +425,17 @@ def check(page, url, root):
     assert saved()['cables'][path]['map']['stops'] == stops
     assert not errors, errors
     print('25,000-stop import previews and saves with encoded forms over 1 MiB')
-    if len(sys.argv) > 1:
-        shutil.copy(svg, sys.argv[1])
 
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for key, name in [('HOME', 'home'), ('XDG_CONFIG_HOME', 'config'), ('XDG_DATA_HOME', 'data'),
-                      ('XDG_CACHE_HOME', 'cache'), ('XDG_STATE_HOME', 'state'),
-                      ('XDG_RUNTIME_DIR', 'run'), ('XDG_DOWNLOAD_DIR', 'downloads')]:
-        (root / name).mkdir(mode=0o700)
-        os.environ[key] = str(root / name)
-    for key in ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS']:
-        os.environ.pop(key, None)
-    with subprocess.Popen(['target/debug/wallpaper-studio-ui', '--port', '0'],
-                          env={**os.environ, 'PATH': tmp}, stderr=subprocess.PIPE, text=True) as editor:
+    (root / 'downloads').mkdir()
+    build = subprocess.check_output(['cargo', 'build', '--bin', 'wallpaper-studio-ui',
+                                     '--message-format=json-render-diagnostics'], text=True)
+    editor_path, = (m['executable'] for m in map(json.loads, build.splitlines()) if m.get('executable'))
+    with subprocess.Popen([editor_path, '--port', '0'],
+                          env={'HOME': tmp, 'XDG_DOWNLOAD_DIR': str(root / 'downloads')},
+                          stderr=subprocess.PIPE, text=True) as editor:
         try:
             line = editor.stderr.readline().strip()
             print(line, flush=True)
@@ -422,7 +450,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 add_output(page, 'Daylight')
                 connect(page, 'seed', 'Daylight')
                 expect(page.locator('#routes')).to_contain_text('Daylight · 50%')
-                page.goto(url)  # discard the temporary draft without saving
+                for motion in ['reduce', 'no-preference']:
+                    page.emulate_media(reduced_motion=motion)
+                    page.goto(url)
+                    print('Playback:', page.evaluate(Path('tests/playback.js').read_text()))
+                check_import_retry(page, url.replace('127.0.0.1', 'localhost'), root)
+                check_failed_preview(page, url)
                 check_route_chart(page, url)
                 check_touch_chart(browser, url)
                 check_effective_targets(page, url)

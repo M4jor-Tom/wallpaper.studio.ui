@@ -2,9 +2,7 @@
    picker or mapping draft stay in place during preview updates. #}
 {{ svg|safe }}<!--preview-status-->
 <p id="error" role="alert" hx-swap-oob="true"{% if error.is_empty() %} hidden{% endif %}>{{ error }}</p>
-{% if patch %}
 {% for (key,group) in connections %}
-<dd id="reading-{{ key }}" hx-swap-oob="true">{{ group.reading }}</dd>
 <div id="output-{{ key }}" hx-swap-oob="true">
   {% if let [target] = group.targets.as_slice() %}<button type="button" class="route-source" id="route-source-{{ key }}" data-route="{{ target.path }}"{% if target.inactive %} disabled{% endif %}>{{ group.label }} · {{ group.reading }}</button>
   {% else %}<span class="route-source">{{ group.label }} · {{ group.reading }}</span>{% endif %}
@@ -15,4 +13,3 @@
     <span>{{ target.path }} <strong>{{ target.value }}</strong></span>
   </button>
 {% endfor %}</div>{% endfor %}
-{% endif %}

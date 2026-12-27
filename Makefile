@@ -25,6 +25,13 @@ verify: check test mutate build
 check: lint
 test: hook-tests
 verify: schema package
+ifeq ($(shell uname -s),Linux)
+verify: browser
+endif
+
+.PHONY: browser
+browser:
+	python3 tests/inactive-design.py
 
 tracked = git ls-files -z --
 

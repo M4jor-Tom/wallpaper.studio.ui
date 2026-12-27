@@ -33,6 +33,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('import-draft').onchange = async event => {
     const file = event.target.files[0];
     if (!file) return;
+    event.target.value = ''; // Allow retrying the same file after any rejection.
     if (file.size > 1048576) return notice('Project exceeds 1 MiB.');
     try {
       const text = await file.text();
@@ -258,8 +259,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const group = event.target.closest('[data-source]');
     if (!group) return;
     source = sources.find(opt => opt.value === group.dataset.source);
-    const eligible = eligibleSockets();
     if (event.target.closest('.add-input')) {
+      const eligible = eligibleSockets();
       for (const opt of allSockets) {
         const owner = cables[opt.value]?.source;
         opt.hidden = !eligible.includes(opt) || owner === source.value;
@@ -270,8 +271,9 @@ document.addEventListener('DOMContentLoaded', () => {
       show('inputs', `${source.textContent} → Add input`);
       return;
     }
-    const path = event.target.closest('button[data-route]')?.dataset.route;
-    socket = eligible.find(opt => opt.value === path);
+    // A failed preview leaves existing routes editable, even outside the picker.
+    const path = event.target.closest('button[data-route]:enabled')?.dataset.route;
+    socket = allSockets.find(opt => opt.value === path);
     if (!socket || cables[path]?.source !== source.value) return;
     draft = structuredClone(cables[path]);
     $('socket-label').textContent = socket.dataset.label;
