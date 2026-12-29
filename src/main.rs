@@ -3,7 +3,6 @@
 mod bindings;
 mod cfg;
 mod effects;
-mod mapping;
 mod page;
 mod path;
 mod project;
@@ -13,7 +12,6 @@ mod schema;
 use askama::Template;
 use bindings::Fallback;
 use cfg::Form;
-use mapping::{BatteryState, Samples, Source};
 use page::{Page, Preview, RouteGroup, RouteTarget, controls, source_display};
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
@@ -22,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tempfile::NamedTempFile;
 use tiny_http::{Header, Method, Request, Response, Server};
+use wallpaper_bind::{BatteryState, Samples, Source};
 
 const STYLES: &str = include_str!("../assets/styles.css");
 const HTMX: &str = include_str!("../assets/htmx.min.js");
@@ -772,13 +771,9 @@ mod tests {
     }
 
     #[test]
-    fn studio_does_not_link_playback_or_sampling() {
+    fn studio_does_not_link_playback() {
         let lock = include_str!("../Cargo.lock");
-        for package in [
-            "wallpaper-bind",
-            "wallpaper-studio-project",
-            "wallpaper-play",
-        ] {
+        for package in ["wallpaper-studio-project", "wallpaper-play"] {
             assert!(
                 !lock.contains(&format!("name = \"{package}\"")),
                 "unexpected dependency: {package}"

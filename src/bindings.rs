@@ -1,11 +1,11 @@
 //! A project stores only Design and cables; readings belong to one resolve call.
 
-use crate::mapping::{Cable, Mapping, Samples, Stop};
 use crate::path;
 use crate::schema::{self, FIELDS, Field};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use wallpaper_bind::{Cable, Mapping, Output, Samples};
 use wallpaper_studio_svg::color::{hex_rgb, hex_rgba};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -67,33 +67,16 @@ fn validate_value(field: &Field, value: &Value) -> Result<(), String> {
     }
 }
 
-fn validate_stops<T>(stops: &[Stop<T>]) -> Result<(), String> {
-    if stops.iter().any(|s| !(0.0..=1.0).contains(&s.at))
-        || stops.windows(2).any(|pair| pair[0].at >= pair[1].at)
-    {
-        return Err("stop positions must increase strictly within 0–1".into());
-    }
-    Ok(())
-}
-
 fn validate_target(field: &Field, cable: &Cable) -> Result<(), String> {
     match (&cable.map, field) {
         (Mapping::Range { out }, Field::Number { min, max, .. })
             if out.iter().all(|n| (*min as f64..=*max as f64).contains(n)) => {}
         (Mapping::ColorRamp { stops }, Field::Color { def, .. }) => {
-            if stops.len() < 2 {
-                return Err("a color ramp needs at least two stops".into());
-            }
-            validate_stops(stops)?;
             for stop in stops {
                 validate_color(def, &stop.value)?;
             }
         }
         (Mapping::Threshold { stops }, Field::Flag { .. } | Field::Enum { .. }) => {
-            if stops.first().is_none_or(|s| s.at != 0.) {
-                return Err("a threshold must start at zero".into());
-            }
-            validate_stops(stops)?;
             for stop in stops {
                 validate_value(field, &stop.value)?;
             }
@@ -133,9 +116,16 @@ fn resolve_one(
     inactive: Option<Fallback>,
 ) -> Result<CableResult, String> {
     validate_target(field, cable)?;
-    let mapped = cable
-        .preview(samples, field.integral())?
-        .filter(|_| inactive.is_none());
+    let output = cable.resolve(samples)?.filter(|_| inactive.is_none());
+    let mapped = output.map(|value| match value {
+        Output::Number(n) if field.integral() => {
+            Value::from(n.as_f64().expect("finite mapping output").round() as i64)
+        }
+        Output::Number(n) => Value::Number(n),
+        Output::Color(c) => Value::from(c.as_str()),
+        Output::Flag(b) => Value::Bool(b),
+        Output::Choice(s) => Value::String(s),
+    });
     let reason = inactive.or_else(|| mapped.is_none().then_some(Fallback::Unavailable));
     Ok(CableResult { mapped, reason })
 }
@@ -187,8 +177,8 @@ pub fn resolve(project: &Project, samples: &Samples) -> Result<Resolved, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mapping::{BatteryState, Source};
     use serde_json::json;
+    use wallpaper_bind::{BatteryState, Source};
 
     const SPIN: &str = "icon.punk.rider.spin_rpm";
 
@@ -316,8 +306,8 @@ mod tests {
             };
             if cpu == 58.0 {
                 assert_eq!(
-                    p.cables[SPIN].preview(&sample, false).unwrap(),
-                    Some(json!(14.5))
+                    p.cables[SPIN].resolve(&sample).unwrap(),
+                    Some(Output::Number(serde_json::Number::from_f64(14.5).unwrap()))
                 );
             }
             assert_eq!(

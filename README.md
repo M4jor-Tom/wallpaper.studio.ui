@@ -161,9 +161,11 @@ browser with CSS `round()`, `abs()` and `@scope` support.
 
 ## The renderer and bindings
 
-The only wallpaper dependency is `wallpaper-studio-svg` from `wallpaper.studio.svg`.
-To upgrade, change its `rev` in `Cargo.toml`, run `cargo check` to refresh
-`Cargo.lock`, then update `cargoLock.outputHashes` in `flake.nix`.
+`wallpaper-studio-svg` draws the scene. Studio and `wallpaper-play` use the
+same revision of `wallpaper-bind` to evaluate mappings, with simulated readings
+in Studio and live readings in the player. Keep their Bind pins in sync.
+To upgrade either library, change its `rev` in `Cargo.toml`, run `cargo check`
+to refresh `Cargo.lock`, then update `cargoLock.outputHashes` in `flake.nix`.
 
 ## Checks
 

@@ -1,10 +1,10 @@
 //! Private browser drafts and explicit import of legacy v1 projects.
 use crate::bindings::{self, Project};
 use crate::cfg::{self, Form};
-use crate::mapping::{Cable, Samples};
 use crate::schema::{FIELDS, Field};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use wallpaper_bind::{Cable, Samples};
 
 pub const MAX_BYTES: usize = 1 << 20;
 

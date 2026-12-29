@@ -2,10 +2,10 @@
 //! prints, so the template branches on a variant and never computes.
 
 use crate::cfg::{Form, follow_key, get, picker_alpha};
-use crate::mapping::Source;
 use crate::schema::{FIELDS, Field, Gate, Item, gates, item, rows_with};
 use askama::Template;
 use std::fmt::Write;
+use wallpaper_bind::Source;
 use wallpaper_studio_svg::mood::{MOODS, Mood};
 
 fn label(path: &str) -> &'static str {

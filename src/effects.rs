@@ -1,11 +1,11 @@
 //! Patch-only dependencies. Any one active consumer can make a target useful.
 //! These rules never hide Design controls and never depend on a simulated reading.
-use crate::mapping::{Cable, Mapping};
 use crate::path;
 use crate::schema::{self, FIELDS, Field};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use wallpaper_bind::{Cable, Mapping};
 
 #[derive(Serialize)]
 pub enum When {

@@ -17,11 +17,11 @@ in and the generator linked as a library.
   change there fails here until `FIELDS` follows.
 - `src/page.rs` resolves every control to exactly what `templates/` print; a
   template branches on a variant and never computes.
-- Patch Bay: `mapping.rs` holds cables and the one-shot simulation,
-  `bindings.rs` resolves them against a Design, `effects.rs` decides whether a
-  target can have an effect. Readings are simulated: the editor never samples
-  the machine, and a test keeps `wallpaper-bind` and `wallpaper-play` out of
-  `Cargo.lock`.
+- Patch Bay uses the same `wallpaper-bind` revision as `wallpaper-play` for
+  cables, mapping validation and evaluation. `main.rs` builds `Samples` from
+  the form only; Clippy forbids the live `Sampler`. `bindings.rs` checks
+  Design targets and rounds integer fields after evaluation. `effects.rs`
+  decides whether a target can have an effect.
 - `reactive.rs` declares visual signals in `.reactive.svg`
   (`urn:wallpaper-play:signals:3`) and puts sources in a matching version 1
   `.reactive.json`. Its limits mirror `wallpaper-play`'s. `main.rs` stages

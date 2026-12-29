@@ -1,11 +1,11 @@
 //! Compile visual signals into the SVG and their source mappings into sibling JSON.
 use crate::bindings::{self, Fallback, Project};
-use crate::mapping::{Cable, Mapping, Samples};
 use crate::path;
 use crate::schema::{FIELDS, Field};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use wallpaper_bind::{Cable, Mapping, Samples};
 use wallpaper_studio_svg::params::Glyph;
 
 const MAX_BYTES: usize = 16 << 20;
@@ -348,6 +348,7 @@ fn drawing(p: &Project, design: &Value) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::{cfg, project};
+    use wallpaper_bind::Output;
 
     #[test]
     fn export_distinguishes_an_ineffective_route_from_an_inactive_branch() {
@@ -417,7 +418,7 @@ mod tests {
 
     #[test]
     fn fractional_stops_round_trip_at_the_preview_boundary() {
-        let form = r##"icon=punk&cables={"icon.punk.chatter":{"source":"temperature","bounds":[0,125],"map":{"kind":"threshold","stops":[{"at":0,"value":false},{"at":0.776,"value":true}]}},"zine.spot":{"source":"temperature","bounds":[0,125],"map":{"kind":"color_ramp","stops":[{"at":0.7759999999999999,"value":"#000000"},{"at":0.776,"value":"#ffffff"}]}}}"##;
+        let form = r##"icon=punk&overlay.matrix=on&res-custom=320x240&cables={"icon.punk.chatter":{"source":"temperature","bounds":[0,125],"map":{"kind":"threshold","stops":[{"at":0,"value":false},{"at":0.776,"value":true}]}},"overlay.matrix.color":{"source":"temperature","bounds":[0,125],"map":{"kind":"color_ramp","stops":[{"at":0.7759999999999999,"value":"#00000000"},{"at":0.776,"value":"#ffffff"}]}}}"##;
         let draft = project::from_form(&cfg::parse(form)).unwrap();
         let samples = Samples {
             temperature: Some(97.),
@@ -425,7 +426,8 @@ mod tests {
         };
         let preview = bindings::resolve(&draft, &samples).unwrap();
         assert_eq!(preview.scene["icon"]["punk"]["chatter"], true);
-        assert_eq!(preview.scene["zine"]["spot"], "#ffffff");
+        // At the last stop Play uses the literal RGB, not an interpolated RGBA.
+        assert_eq!(preview.scene["overlay"]["matrix"]["color"], "#ffffff");
         let (svg, mapping) = render(&draft, "studio_test").unwrap();
         let defs = &schema(&svg)["$defs"];
         assert_eq!(
@@ -433,19 +435,21 @@ mod tests {
             json!({"x-kind":"data","type":"integer","enum":[0,1]})
         );
         assert_eq!(
-            defs["spot"],
+            defs["rain"],
             json!({"x-kind":"data","type":"string","format":"color"})
         );
         let json: Value = serde_json::from_str(&mapping).unwrap();
         let maps = &json["mappings"];
-        let ramp = &maps["spot"]["map"]["stops"];
+        let ramp = &maps["rain"]["map"]["stops"];
         assert_eq!(ramp[0]["at"], 0.7759999999999999);
         assert_eq!(ramp[1]["at"], 0.776);
         assert_eq!(maps["switch_0"]["map"]["stops"][1]["at"], 0.776);
-        for (name, expected) in [("switch_0", json!(1)), ("spot", json!("#ffffff"))] {
+        let resolve = |name: &str| {
             let wire: Cable = serde_json::from_value(maps[name].clone()).unwrap();
-            assert_eq!(wire.preview(&samples, false).unwrap(), Some(expected));
-        }
+            wire.resolve(&samples).unwrap().unwrap()
+        };
+        assert_eq!(resolve("switch_0"), Output::Number(1.into()));
+        assert!(matches!(resolve("rain"), Output::Color(c) if c.as_str() == "#ffffff"));
     }
 
     #[test]

@@ -7,6 +7,7 @@ description = "Browser editor for wallpaper-studio-svg configs -- a server, not 
 
 [dependencies]
 askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
+wallpaper-bind = { git = "https://github.com/M4jor-Tom/wallpaper.bind.git", rev = "e67cd63410a37a921529af61a7b13feeccff6537" }
 wallpaper-studio-svg = { git = "https://github.com/M4jor-Tom/wallpaper.studio.svg.git", rev = "335446a3a2cdec5729b275bb573ed11f6e729eba" }
 form_urlencoded = "1"
 roxmltree = "0.21.3"

@@ -1,0 +1,3 @@
+disallowed-types = [
+    { path = "wallpaper_bind::Sampler", reason = "Studio uses simulated Samples only; live readings belong to wallpaper-play" },
+]
