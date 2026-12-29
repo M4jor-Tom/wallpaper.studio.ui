@@ -22,8 +22,10 @@ in and the generator linked as a library.
   target can have an effect. Readings are simulated: the editor never samples
   the machine, and a test keeps `wallpaper-bind` and `wallpaper-play` out of
   `Cargo.lock`.
-- `reactive.rs` compiles routes into the `.reactive.svg` that `wallpaper-play`
-  reads (`urn:wallpaper-play:bindings:1`); its limits mirror the player's.
+- `reactive.rs` declares visual signals in `.reactive.svg`
+  (`urn:wallpaper-play:signals:3`) and puts sources in a matching version 1
+  `.reactive.json`. Its limits mirror `wallpaper-play`'s. `main.rs` stages
+  both files and publishes the mapping before the selectable SVG.
   `project.rs` holds browser drafts and the legacy project import.
 - `main.rs` is the HTTP boundary: loopback only, `Host` checked on every
   request, `Origin` and a per-process token on every POST, bodies capped.

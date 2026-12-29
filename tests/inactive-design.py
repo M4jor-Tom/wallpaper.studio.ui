@@ -207,6 +207,23 @@ def check_route_chart(page, url):
 
 
 def check_reactive(page, url, root):
+    def export_pair():
+        with page.expect_navigation():
+            page.locator('#dl-reactive').click()
+        svg, = (root / 'downloads').glob('*.reactive.svg')
+        side = svg.with_suffix('.json')
+        for path in [svg, side]:
+            expect(page.locator('#saved')).to_contain_text(str(path))
+        ns = '{urn:wallpaper-play:signals:3}'
+        tree = ET.parse(svg)
+        node, = tree.findall('./{http://www.w3.org/2000/svg}metadata/' + ns + 'signals/' + ns + 'schema')
+        schema = json.loads(node.text)
+        assert re.fullmatch(r'urn:wallpaper:studio_[a-z0-9]+:signals:1', schema['$id'])
+        mapping = json.loads(side.read_text())
+        assert mapping['version'] == 1 and schema['$defs'].keys() == mapping['mappings'].keys()
+        assert 'source=' not in svg.read_text() and 'bindings:' not in svg.read_text()
+        return svg, side, tree, mapping['mappings']
+
     page.goto(url)
     page.locator('#dl-reactive').click()
     expect(page.locator('#export-error')).to_contain_text('Connect')
@@ -230,16 +247,12 @@ def check_reactive(page, url, root):
         page.get_by_label(f'Stop {i} value').fill('#00ff00')
     page.locator('#connect').click()
     expect(page.locator('#routes')).to_contain_text('zine.spot')
-    with page.expect_navigation():
-        page.locator('#dl-reactive').click()
-    expect(page.locator('#saved')).to_contain_text('.reactive.svg')
-    svg, = (root / 'downloads').glob('*.reactive.svg')
-    ns = '{urn:wallpaper-play:bindings:1}'
-    tree = ET.parse(svg)
-    block = tree.find('./{http://www.w3.org/2000/svg}metadata/' + ns + 'bindings')
-    assert len(block) == 4
-    switch = block.find(ns + 'threshold')
-    assert [s.get('at') for s in switch] == ['0', '50']
+    svg, side, tree, maps = export_pair()
+    assert len(maps) == 4
+    switch, = [k for k in maps if maps[k]['map']['kind'] == 'threshold']
+    assert [s['at'] for s in maps[switch]['map']['stops']] == [0, 0.5]
+    assert maps['spot']['source'] == 'ram'
+    assert [s['value'] for s in maps['spot']['map']['stops']] == ['#00ff00', '#00ff00']
     ids = [e.get('id') for e in tree.iter() if e.get('id')]
     assert len(ids) == len(set(ids)) and not tree.findall('.//{http://www.w3.org/2000/svg}script')
     page.goto(svg.as_uri())
@@ -255,7 +268,7 @@ def check_reactive(page, url, root):
       const style = document.documentElement.style;
       style.setProperty('--rpm', '12'); style.setProperty('--spot', '#00ff00');
       style.setProperty('--bpm', '120'); style.setProperty(name, '1');
-    }''', switch.get('name'))
+    }''', '--' + switch)
     expect(ink).to_have_css('fill', 'rgb(0, 255, 0)')
     expect(spin).to_have_css('animation-duration', '5s')
     expect(group.nth(0)).to_have_css('opacity', '0')
@@ -266,6 +279,7 @@ def check_reactive(page, url, root):
     expect(ink).to_have_css('fill', 'rgb(230, 57, 70)')
     expect(group.nth(0)).to_have_css('opacity', '1')
     svg.unlink()
+    side.unlink()
     print('Standalone SVG: Design fallback, switches, animation speed and color respond to CSS')
 
     page.goto(url)
@@ -279,14 +293,9 @@ def check_reactive(page, url, root):
     page.get_by_label('Override PLUGGED').check()
     page.get_by_label('PLUGGED value').fill('#ff000080')
     page.locator('#connect').click()
-    with page.expect_navigation():
-        page.locator('#dl-reactive').click()
-    svg, = (root / 'downloads').glob('*.reactive.svg')
-    block = ET.parse(svg).find('./{http://www.w3.org/2000/svg}metadata/' + ns + 'bindings')
-    angle = block.find(ns + 'range')
-    assert (angle.get('low'), angle.get('high')) == ('40', '85')
-    override = block.find(ns + 'color/' + ns + 'override')
-    assert override.attrib == {'state': 'PLUGGED', 'value': '#ff000080'}
+    svg, side, _, maps = export_pair()
+    assert maps['angle']['bounds'] == [40, 85]
+    assert maps['rain']['overrides']['PLUGGED'] == '#ff000080'
     page.goto(svg.as_uri())
     rain = page.locator('.live-rain')
     expect(rain).to_have_css('opacity', '0')
@@ -299,6 +308,7 @@ def check_reactive(page, url, root):
     expect(rain.locator('text').first).to_have_css('transform', 'matrix(0, -1, 1, 0, 0, 0)')
     expect(rain.locator('.matrix')).to_have_css('fill', 'rgba(255, 0, 0, 0.5)')
     svg.unlink()
+    side.unlink()
     print('Matrix angle keeps glyphs upright; input bounds and RGBA overrides survive export')
 
 

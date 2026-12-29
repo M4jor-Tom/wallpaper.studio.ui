@@ -121,31 +121,40 @@ editor starts with defaults. The theme is stored separately in a cookie.
 ## Publishing a wallpaper
 
 - **Export Design SVG** writes the ordinary, possibly animated `.svg` without mappings.
-- **Export Reactive SVG** writes a single `.reactive.svg`. In a modern browser it
-  shows the Design. In `wallpaper-play --reactive /path/to/file.reactive.svg` the player
-  supplies live CSS properties. Neither export includes preview readings or requires
-  the editor to stay open. Choose the file again after exporting a new version.
+- **Export Reactive SVG** writes a pair: `name.reactive.svg` and `name.reactive.json`.
+  The SVG alone shows the Design in a modern browser. Keep the two files together
+  and run `wallpaper-play --reactive /path/to/name.reactive.svg` for live inputs.
+  Select the SVG, not the JSON. Neither export includes preview readings or drafts,
+  and you can close Studio after exporting.
 
-Both actions write to `$XDG_DOWNLOAD_DIR` or `$HOME/Downloads`, never over an
-existing file. New files respect your umask. The editor reports the path, or
-explains why nothing was saved.
+Both actions write to `$XDG_DOWNLOAD_DIR` or `$HOME/Downloads` and respect your
+umask. If either name is taken, Studio chooses a new stem for both files, such as
+`name-2.reactive.svg` and `name-2.reactive.json`. The editor reports both paths
+on success or explains why the export failed.
 
-The interchange format is SVG with one `<metadata>` block containing
-`<bindings xmlns="urn:wallpaper-play:bindings:1">`. Each mapping names a custom property
-and source. `range` uses `min`/`max`, `color` and numeric `threshold` use `stop`
-positions in percent. Network and temperature inputs need `low`/`high`. Battery
-`override` values are keyed by power state. All properties have Design fallbacks.
-There is no script, JSON sidecar or shared runtime. Drafts are not embedded:
-keep your browser draft if you plan to edit the wallpaper again.
+The SVG declares the values it accepts in an inline JSON Schema under
+`<signals xmlns="urn:wallpaper-play:signals:3">` in its metadata. Each signal
+sets a CSS property (`rpm` sets `--rpm`), with the Design as fallback. The
+version 1 JSON file holds `mappings` keyed by those same names. Change a source
+there without editing the drawing, or remove the file to use external publishers
+only. Restart the player to pick up changes. For example:
+
+```json
+{"version":1,"mappings":{"rpm":{"source":"cpu","map":{"kind":"range","out":[2,24]}}}}
+```
+
+`color_ramp` and `threshold` stops use fractions from 0 to 1. Network and
+temperature inputs need `bounds`; battery `overrides` are keyed by power state.
+Switches use drawing indices (Design is 0), while seed values keep their units.
 
 Rider speed, beat, ink and Matrix use CSS. For a live Matrix angle, a larger
 rain field rotates while its characters stay upright; at rest the original field
 is used. The live field's diagonal may be at most eight times the short side.
 Switches and seeds select pre-rendered drawings. The export supports up to 16
-combinations including Design, seeds below 16777216, 16 MiB and 250,000 XML nodes.
-Studio rejects inactive routes, invalid combinations and any color or threshold
-stop whose position would shift when converted to a percentage and back. Adjust
-the stop, narrow the seed range or disconnect a switch if needed. Use a current
+combinations including Design and seeds below 16777216. Limits are 16 MiB for
+the SVG, 250,000 XML nodes, 256 levels of nesting and 1 MiB each for the schema
+and mappings. Studio rejects inactive routes and invalid combinations. Narrow
+the seed range or disconnect a switch if there are too many drawings. Use a current
 browser with CSS `round()`, `abs()` and `@scope` support.
 
 ## The renderer and bindings

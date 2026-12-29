@@ -15,10 +15,13 @@ use bindings::Fallback;
 use cfg::Form;
 use mapping::{BatteryState, Samples, Source};
 use page::{Page, Preview, RouteGroup, RouteTarget, controls, source_display};
-use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use tempfile::NamedTempFile;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const STYLES: &str = include_str!("../assets/styles.css");
@@ -293,26 +296,83 @@ fn downloads_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf>
         .or_else(|| home.map(|h| h.join("Downloads")))
 }
 
-/// Write `svg` into `dir` as `name`, creating `dir` if need be. A name already
-/// taken becomes `name-2.svg`, `-3`, ...: the name carries no seed, so two
-/// different wallpapers can share one, and an earlier save is never lost.
-fn save(dir: &Path, name: &str, svg: &str) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
-    let (stem, suffix) = name.split_once('.').expect("generated SVG filename");
+fn stage(dir: &Path, text: &str) -> io::Result<NamedTempFile> {
+    fs::create_dir_all(dir)?;
     let mut file = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o666))
+        .permissions(fs::Permissions::from_mode(0o666))
         .tempfile_in(dir)?;
-    file.write_all(svg.as_bytes())?;
+    file.write_all(text.as_bytes())?;
+    Ok(file)
+}
+
+/// The name carries no seed, so two different wallpapers can share one.
+fn save(dir: &Path, name: &str, svg: &str) -> io::Result<PathBuf> {
+    let (stem, suffix) = name.split_once('.').expect("generated SVG filename");
+    let mut file = stage(dir, svg)?;
     let (mut path, mut n) = (dir.join(name), 1);
     loop {
         match file.persist_noclobber(&path) {
             Ok(_) => return Ok(path),
-            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
                 file = e.file;
                 n += 1;
                 path = dir.join(format!("{stem}-{n}.{suffix}"));
             }
             Err(e) => return Err(e.error),
+        }
+    }
+}
+
+fn occupied(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn publish_pair(
+    svg: NamedTempFile,
+    json: NamedTempFile,
+    art: &Path,
+    side: &Path,
+) -> io::Result<()> {
+    // The selectable SVG only becomes visible once its mapping is in place.
+    let held = json.persist_noclobber(side)?;
+    if let Err(e) = svg.persist_noclobber(art) {
+        rollback_mapping(&held, side)?;
+        return Err(e.error);
+    }
+    Ok(())
+}
+
+fn rollback_mapping(held: &fs::File, side: &Path) -> io::Result<()> {
+    let ours = held.metadata()?;
+    let current = side.symlink_metadata()?;
+    if (ours.dev(), ours.ino()) == (current.dev(), current.ino()) {
+        fs::remove_file(side)?;
+    }
+    Ok(())
+}
+
+fn save_pair(dir: &Path, stem: &str, svg: &str, mapping: &str) -> io::Result<(PathBuf, PathBuf)> {
+    let mut n = 0;
+    loop {
+        n += 1;
+        let name = if n == 1 {
+            stem.to_owned()
+        } else {
+            format!("{stem}-{n}")
+        };
+        let art = dir.join(format!("{name}.reactive.svg"));
+        let side = art.with_extension("json");
+        if occupied(&art)? || occupied(&side)? {
+            continue;
+        }
+        match publish_pair(stage(dir, svg)?, stage(dir, mapping)?, &art, &side) {
+            Ok(()) => return Ok((art, side)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
     }
 }
@@ -330,28 +390,31 @@ fn save(dir: &Path, name: &str, svg: &str) -> std::io::Result<PathBuf> {
 /// so a download lands beside CLI output with a matching name and cannot drift
 /// from it.
 fn export(form: &Form, theme: &'static str, dir: Option<PathBuf>, reactive: bool) -> Reply {
-    let publish = || -> Result<PathBuf, String> {
+    let publish = || -> Result<String, String> {
         let (w, h) = resolve(form)?;
         let design = cfg::build(form)?;
         let (_, scene) =
             wallpaper_studio_svg::load(&design.to_string()).map_err(|e| e.to_string())?;
-        let (suffix, svg) = if reactive {
-            (
-                "reactive.svg",
-                reactive::render(&project::from_form(form)?)?,
-            )
-        } else {
-            ("svg", wallpaper_studio_svg::svg::build_svg(w, h, &scene))
-        };
-        let name = format!("{}-{}-{w}x{h}.{suffix}", scene.prefix(), scene.slug());
+        let stem = format!("{}-{}-{w}x{h}", scene.prefix(), scene.slug());
         let dir = dir.ok_or("nowhere to save: neither XDG_DOWNLOAD_DIR nor HOME is set")?;
-        save(&dir, &name, &svg)
-            .map_err(|e| format!("could not save {name} in {}: {e}", dir.display()))
+        let saved = if reactive {
+            // Identity follows the Design and size, never the filename, cables or readings.
+            let mut hash = DefaultHasher::new();
+            (design, w, h).hash(&mut hash);
+            let id = format!("studio_{:016x}", hash.finish());
+            let (svg, mapping) = reactive::render(&project::from_form(form)?, &id)?;
+            save_pair(&dir, &stem, &svg, &mapping)
+                .map(|(art, side)| format!("{} and {}", art.display(), side.display()))
+        } else {
+            let svg = wallpaper_studio_svg::svg::build_svg(w, h, &scene);
+            save(&dir, &format!("{stem}.svg"), &svg).map(|path| path.display().to_string())
+        };
+        saved.map_err(|e| format!("could not save {stem} in {}: {e}", dir.display()))
     };
     match publish() {
-        Ok(path) => {
+        Ok(saved) => {
             let mut v = view(Some(form), theme, String::new());
-            v.saved = path.display().to_string();
+            v.saved = saved;
             Reply::html(v.render().expect("the page template renders"))
         }
         Err(e) => page(Some(form), theme, e),
@@ -545,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn studio_publishes_only_svg() {
+    fn studio_keeps_drafts_in_the_browser() {
         let page = get("/").body;
         assert!(page.contains("Export Reactive SVG"));
         assert!(!page.contains("Save project"));
@@ -915,28 +978,72 @@ mod tests {
 
     #[test]
     fn reactive_exports_preserve_suffix_and_never_bake_readings() {
-        let dir = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("art&ink");
+        let mut replies = Vec::new();
         for reading in ["50", "90"] {
             let form = cfg::parse(&format!("{PATCH_DESIGN}&{}", PATCH.replace("50", reading)));
-            let reply = export(&form, "", Some(dir.path().into()), true);
-            assert!(reply.body.contains("Saved to"));
+            let reply = export(&form, "", Some(dir.clone()), true);
+            replies.push(reply.body);
         }
-        let files = names(dir.path());
-        assert_eq!(files.len(), 2);
-        assert!(files.iter().all(|n| n.ends_with(".reactive.svg")));
-        let read = |i: usize| std::fs::read_to_string(dir.path().join(&files[i])).unwrap();
-        let svg = read(0);
-        assert_eq!(svg, read(1));
-        let doc = roxmltree::Document::parse(&svg).unwrap();
-        let range = doc
-            .descendants()
-            .find(|n| n.has_tag_name(("urn:wallpaper-play:bindings:1", "range")))
-            .unwrap();
-        assert_eq!(range.attribute("source"), Some("cpu"));
-        assert_eq!(range.attribute("min"), Some("2"));
-        assert_eq!(range.attribute("max"), Some("24"));
-        assert!(svg.contains(&format!("var({},6)", range.attribute("name").unwrap())));
+        let files = names(&dir);
+        assert_eq!(files.len(), 4);
+        let mut pairs = Vec::new();
+        for name in files.iter().filter(|n| n.ends_with(".reactive.svg")) {
+            let art = dir.join(name);
+            let side = art.with_extension("json");
+            let saved = format!(
+                r#"id="saved" role="status">Saved to {} and {}</p>"#,
+                art.display(),
+                side.display()
+            )
+            .replace('&', "&#38;");
+            assert!(replies.iter().any(|body| body.contains(&saved)));
+            pairs.push((
+                fs::read_to_string(art).unwrap(),
+                fs::read_to_string(side).unwrap(),
+            ));
+        }
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0], pairs[1]);
+        let (svg, mapping) = &pairs[0];
+        assert!(svg.contains("var(--rpm,6)"));
         assert!(!svg.contains("sim-cpu") && !svg.contains("<script") && !svg.contains("cables"));
+        let wire: serde_json::Value = serde_json::from_str(mapping).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"version":1,"mappings":{"rpm":{"source":"cpu","map":{"kind":"range","out":[2.,24.]}}}})
+        );
+    }
+
+    #[test]
+    fn artwork_identity_follows_design_and_size_not_mappings_or_paths() {
+        let identity = |design: &str, patch: &str| {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let form = cfg::parse(&format!("{design}&{patch}"));
+            export(&form, "", Some(dir.into()), true);
+            let name = names(dir)
+                .into_iter()
+                .find(|n| n.ends_with(".reactive.svg"))
+                .unwrap();
+            let svg = fs::read_to_string(dir.join(name)).unwrap();
+            let id = svg.split_once("urn:wallpaper:studio_").unwrap().1;
+            id.split_once(":signals:1").unwrap().0.to_owned()
+        };
+        let id = identity(PATCH_DESIGN, PATCH);
+        assert_eq!(
+            id,
+            identity(
+                PATCH_DESIGN,
+                &PATCH.replace("cpu", "ram").replace("24", "30")
+            )
+        );
+        assert_ne!(id, identity("icon=punk&icon.punk.rider.spin_rpm=7", PATCH));
+        assert_ne!(
+            id,
+            identity(&format!("{PATCH_DESIGN}&res-custom=800x600"), PATCH)
+        );
     }
 
     #[test]
@@ -1213,10 +1320,91 @@ mod tests {
         let ordinary = dir.path().join("ordinary");
         std::fs::write(&ordinary, "").unwrap();
         let exported = save(dir.path(), "a.svg", "<svg/>").unwrap();
+        let (art, side) = save_pair(dir.path(), "a", "<svg/>", "{}").unwrap();
+        let expected = ordinary.metadata().unwrap().permissions();
+        for path in [exported, art, side] {
+            assert_eq!(path.metadata().unwrap().permissions(), expected);
+        }
+    }
+
+    #[test]
+    fn paired_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("art.reactive.svg"), "old svg").unwrap();
+        std::fs::write(dir.join("art-2.reactive.json"), "old json").unwrap();
+        let (a, b) = save_pair(dir, "art", "drawing", "wiring").unwrap();
+        assert_eq!(a, dir.join("art-3.reactive.svg"));
+        assert_eq!(b, a.with_extension("json"));
+        assert_eq!(std::fs::read_to_string(a).unwrap(), "drawing");
+        assert_eq!(std::fs::read_to_string(b).unwrap(), "wiring");
+        assert!(!dir.join("art.reactive.json").exists());
+        assert!(!dir.join("art-2.reactive.svg").exists());
         assert_eq!(
-            std::fs::metadata(exported).unwrap().permissions(),
-            std::fs::metadata(ordinary).unwrap().permissions()
+            std::fs::read_to_string(dir.join("art.reactive.svg")).unwrap(),
+            "old svg"
         );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("art-2.reactive.json")).unwrap(),
+            "old json"
+        );
+    }
+
+    #[test]
+    fn save_pair_skips_dangling_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in ["art.reactive.json", "art-2.reactive.svg"] {
+            std::os::unix::fs::symlink("missing", dir.join(name)).unwrap();
+            assert!(occupied(&dir.join(name)).unwrap());
+        }
+        let (art, _) = save_pair(dir, "art", "drawing", "wiring").unwrap();
+        assert_eq!(art, dir.join("art-3.reactive.svg"));
+    }
+
+    #[test]
+    fn save_pair_cannot_publish_over_a_competing_mapping() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let art = dir.join("art.reactive.svg");
+        let side = art.with_extension("json");
+        let svg = stage(dir, "drawing").unwrap();
+        let json = stage(dir, "mapping").unwrap();
+        fs::write(&side, "sentinel").unwrap();
+        let err = publish_pair(svg, json, &art, &side).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(side).unwrap(), "sentinel");
+        assert!(!art.exists());
+    }
+
+    #[test]
+    fn save_pair_rolls_back_json_when_svg_is_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let old = dir.join("blocked.reactive.svg");
+        let side = old.with_extension("json");
+        fs::write(&old, "sentinel").unwrap();
+        let err = publish_pair(
+            stage(dir, "new").unwrap(),
+            stage(dir, "{}").unwrap(),
+            &old,
+            &side,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(old).unwrap(), "sentinel");
+        assert!(!side.exists());
+    }
+
+    #[test]
+    fn save_pair_rollback_leaves_replacement_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let side = tmp.path().join("art.reactive.json");
+        let held = fs::File::create(&side).unwrap();
+        fs::remove_file(&side).unwrap();
+        fs::write(&side, "replacement").unwrap();
+        rollback_mapping(&held, &side).unwrap();
+        assert_eq!(fs::read_to_string(side).unwrap(), "replacement");
     }
 
     #[test]
@@ -1236,6 +1424,10 @@ mod tests {
         // a file where the directory should be
         let dir = scratch("blocked");
         std::fs::write(&dir, "").unwrap();
+        assert_eq!(
+            occupied(&dir.join("art.reactive.svg")).unwrap_err().kind(),
+            ErrorKind::NotADirectory
+        );
         let form = cfg::parse(&format!("{DEFAULTS}&view=patch"));
         let r = download(&form, "", Some(dir.clone()));
         assert!(

@@ -1,9 +1,10 @@
-//! Compile validated editor routes to v1 CSS bindings. No readings or project data.
+//! Compile visual signals into the SVG and their source mappings into sibling JSON.
 use crate::bindings::{self, Fallback, Project};
 use crate::mapping::{Cable, Mapping, Samples};
+use crate::path;
 use crate::schema::{FIELDS, Field};
-use crate::{page, path};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use wallpaper_studio_svg::params::Glyph;
 
@@ -12,13 +13,13 @@ const MAX_BYTES: usize = 16 << 20;
 const MAX_DRAWINGS: usize = 16;
 const TOO_MANY: &str = "More than 16 drawings: narrow the seed range or disconnect a switch";
 
-pub fn render(p: &Project) -> Result<String, String> {
+pub fn render(p: &Project, id: &str) -> Result<(String, String), String> {
     let checked = bindings::resolve(p, &Samples::default())?;
     if p.cables.is_empty() {
         return Err("Connect a Patch Bay route or export the Design SVG".into());
     }
-    let mut metadata =
-        String::from(r#"<metadata><bindings xmlns="urn:wallpaper-play:bindings:1">"#);
+    let mut defs = BTreeMap::new();
+    let mut mappings = BTreeMap::new();
     let mut drawings = vec![(p.design.clone(), String::from("1"))];
     for (i, (key, cable)) in p.cables.iter().enumerate() {
         match checked.cables[key].reason {
@@ -34,17 +35,23 @@ pub fn render(p: &Project) -> Result<String, String> {
             }
             _ => {}
         }
-        let name = match key.as_str() {
-            "zine.spot" => "--spot",
-            "icon.park.beanie" => "--beanie",
-            "overlay.matrix.color" => "--rain",
-            "overlay.matrix.angle" => "--angle",
-            k if k.ends_with(".spin_rpm") => "--rpm",
-            k if k.ends_with(".bpm") => "--bpm",
-            _ => &format!("--switch-{i}"),
+        let signal = match key.as_str() {
+            "zine.spot" => "spot",
+            "icon.park.beanie" => "beanie",
+            "overlay.matrix.color" => "rain",
+            "overlay.matrix.angle" => "angle",
+            "seed" => "seed",
+            k if k.ends_with(".spin_rpm") => "rpm",
+            k if k.ends_with(".bpm") => "bpm",
+            _ => &format!("switch_{i}"),
         };
         let values = choices(&p.design, key, cable)?;
-        declaration(&mut metadata, name, cable, &values)?;
+        let mut wire = cable.clone();
+        let def = declaration(key, &mut wire, &values)?;
+        if defs.insert(signal.to_owned(), def).is_some() {
+            return Err(format!("Duplicate signal: {signal}"));
+        }
+        mappings.insert(signal.to_owned(), wire);
         if values.is_empty() {
             continue;
         }
@@ -62,13 +69,24 @@ pub fn render(p: &Project) -> Result<String, String> {
                     (index.to_string(), "0".into())
                 };
                 let test =
-                    format!("max(0, 1 - abs(round(var({name},{fallback}), 1) - {selected}))");
+                    format!("max(0, 1 - abs(round(var(--{signal},{fallback}), 1) - {selected}))");
                 next.push((variant, format!("{opacity} * {test}")));
             }
         }
         drawings = next;
     }
-    metadata.push_str("</bindings></metadata>");
+    let schema = json_text(json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "$id":format!("urn:wallpaper:{id}:signals:1"), "$defs":defs
+    }))?;
+    let mapping = json_text(json!({"version":1,"mappings":mappings}))?;
+    let escaped = schema
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let metadata = format!(
+        r#"<metadata><signals xmlns="urn:wallpaper-play:signals:3"><schema>{escaped}</schema></signals></metadata>"#
+    );
     let mut out = String::new();
     let multiple = drawings.len() > 1;
     for (i, (design, opacity)) in drawings.into_iter().enumerate() {
@@ -115,18 +133,33 @@ pub fn render(p: &Project) -> Result<String, String> {
     }
     out.push_str("</svg>\n");
     parse(&out)?;
-    Ok(out)
+    Ok((out, mapping))
+}
+
+fn json_text(value: Value) -> Result<String, String> {
+    let text = value.to_string();
+    if text.len() > 1 << 20 {
+        return Err("Reactive schema or mapping exceeds 1 MiB".into());
+    }
+    Ok(text)
 }
 
 fn parse(svg: &str) -> Result<roxmltree::Document<'_>, String> {
-    roxmltree::Document::parse_with_options(
+    let doc = roxmltree::Document::parse_with_options(
         svg,
         roxmltree::ParsingOptions {
             nodes_limit: 250_000,
             ..Default::default()
         },
     )
-    .map_err(|e| format!("Reactive SVG: {e}"))
+    .map_err(|e| format!("Reactive SVG: {e}"))?;
+    if doc
+        .descendants()
+        .any(|n| n.is_element() && n.ancestors().nth(257).is_some())
+    {
+        return Err("SVG nesting exceeds 256 elements".into());
+    }
+    Ok(doc)
 }
 
 /// The first drawing is always the unavailable-source fallback. Switches use
@@ -177,61 +210,42 @@ fn choices(design: &Value, key: &str, cable: &Cable) -> Result<Vec<Value>, Strin
     Ok(values)
 }
 
-// Only fixed names, typed numbers, closed enums and validated hex reach XML.
-fn declaration(xml: &mut String, name: &str, c: &Cable, values: &[Value]) -> Result<(), String> {
-    let tag = match c.map {
-        Mapping::Range { .. } => "range",
-        Mapping::ColorRamp { .. } => "color",
-        Mapping::Threshold { .. } => "threshold",
-    };
-    let source = page::source_display(c.source).0;
-    write!(xml, r#"<{tag} name="{name}" source="{source}""#).unwrap();
-    if let Some([low, high]) = c.bounds {
-        write!(xml, r#" low="{low}" high="{high}""#).unwrap();
-    }
-    if let Mapping::Range { out: [min, max] } = c.map {
-        write!(xml, r#" min="{min}" max="{max}""#).unwrap();
-    }
-    xml.push('>');
-    let literal = |v: &Value| match c.map {
-        Mapping::Threshold { .. } => values.iter().position(|x| x == v).unwrap().to_string(),
-        _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-    };
-    let mut stop = |at: f64, value: &str| {
-        let percent = at * 100.;
-        // v1 divides by 100. Even one ULP can flip a switch or shift a tight ramp.
-        if percent / 100. != at {
-            return Err(format!(
-                "{name}: {tag} stop {at} cannot be represented exactly as an SVG percentage"
-            ));
-        }
-        write!(xml, r#"<stop at="{percent}" value="{value}"/>"#).unwrap();
-        Ok(())
-    };
-    match &c.map {
-        Mapping::Range { .. } => (),
-        Mapping::ColorRamp { stops } => {
-            for s in stops {
-                stop(s.at, &s.value)?;
-            }
-        }
+fn declaration(key: &str, wire: &mut Cable, values: &[Value]) -> Result<Value, String> {
+    Ok(match &mut wire.map {
+        Mapping::ColorRamp { .. } => json!({"x-kind":"data", "type":"string", "format":"color"}),
         Mapping::Threshold { stops } => {
-            for s in stops {
-                stop(s.at, &literal(&s.value))?;
+            for value in stops
+                .iter_mut()
+                .map(|s| &mut s.value)
+                .chain(wire.overrides.values_mut())
+            {
+                let index = values
+                    .iter()
+                    .position(|v| v == value)
+                    .ok_or("Missing drawing")?;
+                *value = json!(index);
             }
+            json!({"x-kind":"data", "type":"integer", "enum":(0..values.len()).collect::<Vec<_>>()})
         }
-    }
-    for (state, value) in &c.overrides {
-        write!(
-            xml,
-            r#"<override state={} value="{}"/>"#,
-            json!(state),
-            literal(value)
-        )
-        .unwrap();
-    }
-    write!(xml, "</{tag}>").unwrap();
-    Ok(())
+        Mapping::Range { .. } if key == "seed" => {
+            // CSS rounds to the nearest drawing, with ties going up. Do not admit gaps.
+            let intervals: Vec<_> = values
+                .iter()
+                .map(|value| {
+                    let n = value.as_f64().expect("validated seed");
+                    json!({"minimum":(n - 0.5).max(0.), "exclusiveMaximum":n + 0.5})
+                })
+                .collect();
+            json!({"x-kind":"data", "type":"number", "anyOf":intervals})
+        }
+        Mapping::Range { .. } => {
+            let Some(Field::Number { min, max, .. }) = FIELDS.iter().find(|f| f.path() == key)
+            else {
+                return Err(format!("{key}: not a number"));
+            };
+            json!({"x-kind":"data", "type":"number", "minimum":min, "maximum":max})
+        }
+    })
 }
 
 fn drawing(p: &Project, design: &Value) -> Result<String, String> {
@@ -340,7 +354,7 @@ mod tests {
         let cable = r#"cables={"icon.punk.rider.bpm":{"source":"cpu","map":{"kind":"range","out":[80,120]}}}"#;
         for (icon, reason) in [("punk", "no effect"), ("ship", "inactive")] {
             let draft = project::from_form(&cfg::parse(&format!("icon={icon}&{cable}"))).unwrap();
-            let error = render(&draft).unwrap_err();
+            let error = render(&draft, "studio_test").unwrap_err();
             assert!(
                 error.contains("icon.punk.rider.bpm") && error.contains(reason),
                 "{error}"
@@ -348,9 +362,62 @@ mod tests {
         }
     }
 
+    fn schema(svg: &str) -> Value {
+        let doc = parse(svg).unwrap();
+        let block = doc
+            .descendants()
+            .find(|n| n.has_tag_name(("urn:wallpaper-play:signals:3", "schema")))
+            .unwrap();
+        serde_json::from_str(block.text().unwrap()).unwrap()
+    }
+
     #[test]
-    fn threshold_percentages_must_preserve_the_preview_boundary() {
-        let form = r#"icon=punk&cables={"icon.punk.chatter":{"source":"temperature","bounds":[0,125],"map":{"kind":"threshold","stops":[{"at":0,"value":false},{"at":0.776,"value":true}]}}}"#;
+    fn sources_do_not_change_the_drawing() {
+        let body = r#"icon=punk&cables={"icon.punk.rider.spin_rpm":{"source":"cpu","map":{"kind":"range","out":[2,24]}}}"#;
+        let compile =
+            |s: &str| render(&project::from_form(&cfg::parse(s)).unwrap(), "studio_test").unwrap();
+        let (svg, mapping) = compile(body);
+        let (other, second) = compile(&body.replace("cpu", "battery"));
+        assert_eq!(svg, other);
+        assert_ne!(mapping, second);
+        assert!(svg.contains("var(--rpm,"));
+        assert!(!svg.contains("source=") && !svg.contains("bindings:") && !svg.contains("cpu"));
+        assert_eq!(
+            schema(&svg),
+            json!({
+                "$schema":"https://json-schema.org/draft/2020-12/schema",
+                "$id":"urn:wallpaper:studio_test:signals:1",
+                "$defs":{"rpm":{"type":"number", "minimum":0, "maximum":30, "x-kind":"data"}}
+            })
+        );
+        let json: Value = serde_json::from_str(&mapping).unwrap();
+        assert_eq!(json["mappings"]["rpm"]["source"], "cpu");
+    }
+
+    #[test]
+    fn park_and_matrix_signals_match_their_css_properties() {
+        let form = r##"icon=park&icon.park.pompom=on&overlay.matrix=on&res-custom=320x240&cables={
+            "icon.park.beanie":{"source":"ram","map":{"kind":"color_ramp","stops":[{"at":0,"value":"#000000"},{"at":1,"value":"#ffffff"}]}},
+            "icon.park.rider.bpm":{"source":"cpu","map":{"kind":"range","out":[80,120]}},
+            "overlay.matrix.color":{"source":"battery","map":{"kind":"color_ramp","stops":[{"at":0,"value":"#000000"},{"at":1,"value":"#ffffff"}]}},
+            "overlay.matrix.angle":{"source":"temperature","bounds":[40,85],"map":{"kind":"range","out":[0,90]}}
+        }"##;
+        let draft = project::from_form(&cfg::parse(form)).unwrap();
+        let (svg, mapping) = render(&draft, "studio_test").unwrap();
+        let defs = &schema(&svg)["$defs"];
+        let json: Value = serde_json::from_str(&mapping).unwrap();
+        for name in ["beanie", "bpm", "rain", "angle"] {
+            assert!(svg.contains(&format!("var(--{name},")), "{name}");
+            assert_eq!(defs[name]["x-kind"], "data");
+            assert!(json["mappings"][name].is_object());
+        }
+        assert_eq!(defs["bpm"]["minimum"], 40);
+        assert_eq!(defs["angle"]["maximum"], 360);
+    }
+
+    #[test]
+    fn fractional_stops_round_trip_at_the_preview_boundary() {
+        let form = r##"icon=punk&cables={"icon.punk.chatter":{"source":"temperature","bounds":[0,125],"map":{"kind":"threshold","stops":[{"at":0,"value":false},{"at":0.776,"value":true}]}},"zine.spot":{"source":"temperature","bounds":[0,125],"map":{"kind":"color_ramp","stops":[{"at":0.7759999999999999,"value":"#000000"},{"at":0.776,"value":"#ffffff"}]}}}"##;
         let draft = project::from_form(&cfg::parse(form)).unwrap();
         let samples = Samples {
             temperature: Some(97.),
@@ -358,37 +425,66 @@ mod tests {
         };
         let preview = bindings::resolve(&draft, &samples).unwrap();
         assert_eq!(preview.scene["icon"]["punk"]["chatter"], true);
-        assert!(render(&draft).is_err_and(|e| e.contains("threshold stop 0.776")));
-
-        let control = project::from_form(&cfg::parse(&form.replace("0.776", "0.8"))).unwrap();
-        assert!(
-            render(&control)
-                .unwrap()
-                .contains(r#"<stop at="80" value="1"/>"#)
+        assert_eq!(preview.scene["zine"]["spot"], "#ffffff");
+        let (svg, mapping) = render(&draft, "studio_test").unwrap();
+        let defs = &schema(&svg)["$defs"];
+        assert_eq!(
+            defs["switch_0"],
+            json!({"x-kind":"data","type":"integer","enum":[0,1]})
         );
+        assert_eq!(
+            defs["spot"],
+            json!({"x-kind":"data","type":"string","format":"color"})
+        );
+        let json: Value = serde_json::from_str(&mapping).unwrap();
+        let maps = &json["mappings"];
+        let ramp = &maps["spot"]["map"]["stops"];
+        assert_eq!(ramp[0]["at"], 0.7759999999999999);
+        assert_eq!(ramp[1]["at"], 0.776);
+        assert_eq!(maps["switch_0"]["map"]["stops"][1]["at"], 0.776);
+        for (name, expected) in [("switch_0", json!(1)), ("spot", json!("#ffffff"))] {
+            let wire: Cable = serde_json::from_value(maps[name].clone()).unwrap();
+            assert_eq!(wire.preview(&samples, false).unwrap(), Some(expected));
+        }
     }
 
     #[test]
-    fn color_percentages_must_preserve_the_preview_ramp() {
-        let form = r##"icon=punk&cables={"zine.spot":{"source":"temperature","bounds":[0,125],"map":{"kind":"color_ramp","stops":[{"at":0.7759999999999999,"value":"#000000"},{"at":0.776,"value":"#ffffff"}]}}}"##;
-        let ramp = |end: f64| {
-            project::from_form(&cfg::parse(&form.replace("0.776", &end.to_string()))).unwrap()
-        };
-        let samples = Samples {
-            temperature: Some(97.),
-            ..Default::default()
-        };
-        let spot =
-            |p: &Project| bindings::resolve(p, &samples).unwrap().scene["zine"]["spot"].clone();
-        let draft = ramp(0.776);
-        assert_eq!(spot(&draft), "#ffffff");
-        assert_eq!(spot(&ramp(0.776 * 100. / 100.)), "#808080");
-        assert!(render(&draft).is_err_and(|e| e.contains("color stop 0.776")));
-        assert!(
-            render(&ramp(0.8))
-                .unwrap()
-                .contains(r##"<stop at="80" value="#ffffff"/>"##)
+    fn switch_overrides_use_drawing_indices_but_seeds_keep_their_units() {
+        let form = r#"icon=punk&seed=7&cables={"icon.punk.rider.motion":{"source":"battery","map":{"kind":"threshold","stops":[{"at":0,"value":"BOB"}]},"overrides":{"PLUGGED":"SWAY","NO_BATTERY":"STILL"}},"seed":{"source":"battery","map":{"kind":"range","out":[1.25,0]},"overrides":{"PLUGGED":12}}}"#;
+        let draft = project::from_form(&cfg::parse(form)).unwrap();
+        let (svg, mapping) = render(&draft, "studio_test").unwrap();
+        let defs = &schema(&svg)["$defs"];
+        assert_eq!(defs["switch_0"]["enum"], json!([0, 1, 2]));
+        assert_eq!(
+            defs["seed"],
+            json!({"type":"number","x-kind":"data","anyOf":[
+                {"minimum":6.5,"exclusiveMaximum":7.5}, {"minimum":0.0,"exclusiveMaximum":0.5},
+                {"minimum":0.5,"exclusiveMaximum":1.5}, {"minimum":11.5,"exclusiveMaximum":12.5}
+            ]})
         );
+        assert!(svg.contains("var(--seed,7)"));
+        let json: Value = serde_json::from_str(&mapping).unwrap();
+        let maps = &json["mappings"];
+        assert_eq!(maps["switch_0"]["map"]["stops"][0]["value"], 1);
+        assert_eq!(
+            maps["switch_0"]["overrides"],
+            json!({"PLUGGED":2,"NO_BATTERY":0})
+        );
+        assert_eq!(maps["seed"]["overrides"]["PLUGGED"], 12);
+        assert_eq!(maps["seed"]["map"]["out"], json!([1.25, 0.]));
+    }
+
+    #[test]
+    fn reactive_json_limit_includes_serialization() {
+        assert!(json_text(json!("a".repeat((1 << 20) - 2))).is_ok());
+        assert!(json_text(json!("a".repeat((1 << 20) - 1))).is_err());
+    }
+
+    #[test]
+    fn reactive_svg_depth_limit_counts_elements() {
+        let doc = |depth| format!("{}{}", "<g>".repeat(depth), "</g>".repeat(depth));
+        assert!(parse(&doc(256)).is_ok());
+        assert!(parse(&doc(257)).is_err());
     }
 
     #[test]
@@ -396,7 +492,7 @@ mod tests {
         let draft = project::from_form(&cfg::parse(
             r#"icon=punk&cables={"icon.punk.rider.gear":{"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":"CROSSED_SKIS"}]}}}"#,
         )).unwrap();
-        let svg = render(&draft).unwrap();
+        let (svg, _) = render(&draft, "studio_test").unwrap();
         let doc = parse(&svg).unwrap();
         let root = doc.root_element();
         let label = root.attribute("aria-label").unwrap();
@@ -413,7 +509,7 @@ mod tests {
         let draft = project::from_form(&cfg::parse(
             r#"icon=punk&icon.punk.rider.spin_rpm=0&cables={"icon.punk.rider.spin_rpm":{"source":"cpu","map":{"kind":"range","out":[0,24]}}}"#,
         )).unwrap();
-        let svg = render(&draft).unwrap();
+        let (svg, _) = render(&draft, "studio_test").unwrap();
         assert!(svg.contains("var(--rpm,0)"));
         let doc = parse(&svg).unwrap();
         let label = doc.root_element().attribute("aria-label").unwrap();
