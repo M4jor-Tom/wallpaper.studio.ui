@@ -137,7 +137,9 @@ The SVG declares the values it accepts in an inline JSON Schema under
 sets a CSS property (`rpm` sets `--rpm`), with the Design as fallback. The
 version 1 JSON file holds `mappings` keyed by those same names. Change a source
 there without editing the drawing, or remove the file to use external publishers
-only. Restart the player to pick up changes. For example:
+only. Restart the player to pick up changes. Each new reactive export gets its
+own `$id` and publication directory; editing the JSON keeps the same identity.
+For example, to drive `rpm` from CPU:
 
 ```json
 {"version":1,"mappings":{"rpm":{"source":"cpu","map":{"kind":"range","out":[2,24]}}}}

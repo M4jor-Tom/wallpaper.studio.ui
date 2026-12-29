@@ -16,7 +16,6 @@ use cfg::Form;
 use mapping::{BatteryState, Samples, Source};
 use page::{Page, Preview, RouteGroup, RouteTarget, controls, source_display};
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -398,10 +397,13 @@ fn export(form: &Form, theme: &'static str, dir: Option<PathBuf>, reactive: bool
         let stem = format!("{}-{}-{w}x{h}", scene.prefix(), scene.slug());
         let dir = dir.ok_or("nowhere to save: neither XDG_DOWNLOAD_DIR nor HOME is set")?;
         let saved = if reactive {
-            // Identity follows the Design and size, never the filename, cables or readings.
-            let mut hash = DefaultHasher::new();
-            (design, w, h).hash(&mut hash);
-            let id = format!("studio_{:016x}", hash.finish());
+            // Identical Designs can use switch_0 for unrelated effects. Give each
+            // exported artwork its own publication directory, even without a mapping.
+            let mut bytes = [0; 16];
+            fs::File::open("/dev/urandom")
+                .and_then(|mut file| file.read_exact(&mut bytes))
+                .map_err(|e| format!("could not generate artwork ID: {e}"))?;
+            let id = format!("studio_{:032x}", u128::from_be_bytes(bytes));
             let (svg, mapping) = reactive::render(&project::from_form(form)?, &id)?;
             save_pair(&dir, &stem, &svg, &mapping)
                 .map(|(art, side)| format!("{} and {}", art.display(), side.display()))
@@ -980,12 +982,12 @@ mod tests {
     fn reactive_exports_preserve_suffix_and_never_bake_readings() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("art&ink");
-        let mut replies = Vec::new();
-        for reading in ["50", "90"] {
-            let form = cfg::parse(&format!("{PATCH_DESIGN}&{}", PATCH.replace("50", reading)));
-            let reply = export(&form, "", Some(dir.clone()), true);
-            replies.push(reply.body);
-        }
+        let forms = ["50", "90"]
+            .map(|reading| cfg::parse(&format!("{PATCH_DESIGN}&{}", PATCH.replace("50", reading))));
+        let compile =
+            |form| reactive::render(&project::from_form(form).unwrap(), "studio_test").unwrap();
+        assert_eq!(compile(&forms[0]), compile(&forms[1]));
+        let replies = forms.map(|form| export(&form, "", Some(dir.clone()), true).body);
         let files = names(&dir);
         assert_eq!(files.len(), 4);
         let mut pairs = Vec::new();
@@ -1005,7 +1007,7 @@ mod tests {
             ));
         }
         assert_eq!(pairs.len(), 2);
-        assert_eq!(pairs[0], pairs[1]);
+        assert_eq!(pairs[0].1, pairs[1].1);
         let (svg, mapping) = &pairs[0];
         assert!(svg.contains("var(--rpm,6)"));
         assert!(!svg.contains("sim-cpu") && !svg.contains("<script") && !svg.contains("cables"));
@@ -1017,33 +1019,25 @@ mod tests {
     }
 
     #[test]
-    fn artwork_identity_follows_design_and_size_not_mappings_or_paths() {
-        let identity = |design: &str, patch: &str| {
+    fn unrelated_switches_dont_share_a_publication_directory() {
+        let identity = |target: &str| {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path();
-            let form = cfg::parse(&format!("{design}&{patch}"));
+            let body = r#"icon=punk&cables={"icon.punk.chatter":{"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":false},{"at":0.5,"value":true}]}}}"#;
+            let form = cfg::parse(&body.replace("chatter", target));
             export(&form, "", Some(dir.into()), true);
             let name = names(dir)
                 .into_iter()
                 .find(|n| n.ends_with(".reactive.svg"))
                 .unwrap();
             let svg = fs::read_to_string(dir.join(name)).unwrap();
+            assert!(svg.contains("var(--switch_0,"));
             let id = svg.split_once("urn:wallpaper:studio_").unwrap().1;
             id.split_once(":signals:1").unwrap().0.to_owned()
         };
-        let id = identity(PATCH_DESIGN, PATCH);
-        assert_eq!(
-            id,
-            identity(
-                PATCH_DESIGN,
-                &PATCH.replace("cpu", "ram").replace("24", "30")
-            )
-        );
-        assert_ne!(id, identity("icon=punk&icon.punk.rider.spin_rpm=7", PATCH));
-        assert_ne!(
-            id,
-            identity(&format!("{PATCH_DESIGN}&res-custom=800x600"), PATCH)
-        );
+        let first = identity("chatter");
+        assert_ne!(first, identity("crest_wave"));
+        assert_ne!(first, identity("chatter"));
     }
 
     #[test]
@@ -1405,6 +1399,15 @@ mod tests {
         fs::write(&side, "replacement").unwrap();
         rollback_mapping(&held, &side).unwrap();
         assert_eq!(fs::read_to_string(side).unwrap(), "replacement");
+    }
+
+    #[test]
+    fn save_pair_rollback_propagates_metadata_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        let held = fs::File::create(&file).unwrap();
+        let err = rollback_mapping(&held, &file.join("art.reactive.json")).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotADirectory);
     }
 
     #[test]

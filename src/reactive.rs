@@ -449,6 +449,17 @@ mod tests {
     }
 
     #[test]
+    fn threshold_just_below_one_survives_export_and_reparse() {
+        let form = r#"icon=punk&cables={"icon.punk.chatter":{"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":false},{"at":0.99999999999999984,"value":true},{"at":1,"value":false}]}}}"#;
+        let draft = project::from_form(&cfg::parse(form)).unwrap();
+        let (_, mapping) = render(&draft, "studio_test").unwrap();
+        let json: Value = serde_json::from_str(&mapping).unwrap();
+        let stops = &json["mappings"]["switch_0"]["map"]["stops"];
+        assert_eq!(stops[1]["at"], 1.0_f64.next_down(), "{mapping}");
+        assert_eq!(stops[2]["at"], 1.0);
+    }
+
+    #[test]
     fn switch_overrides_use_drawing_indices_but_seeds_keep_their_units() {
         let form = r#"icon=punk&seed=7&cables={"icon.punk.rider.motion":{"source":"battery","map":{"kind":"threshold","stops":[{"at":0,"value":"BOB"}]},"overrides":{"PLUGGED":"SWAY","NO_BATTERY":"STILL"}},"seed":{"source":"battery","map":{"kind":"range","out":[1.25,0]},"overrides":{"PLUGGED":12}}}"#;
         let draft = project::from_form(&cfg::parse(form)).unwrap();
